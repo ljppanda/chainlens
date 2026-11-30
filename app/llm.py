@@ -75,7 +75,8 @@ class LLMClient:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []
-        batch_size = 32
+        # DashScope 等服务的单次 batch 上限较小，取保守值
+        batch_size = 10
         for start in range(0, len(texts), batch_size):
             batch = texts[start : start + batch_size]
             response = self._embed.embeddings.create(model=self.embedding_model, input=batch)

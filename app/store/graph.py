@@ -169,42 +169,43 @@ class Neo4jGraphStore(GraphStore):
         self.driver = GraphDatabase.driver(uri, auth=(user, password))
 
     def upsert(self, entities: list[dict], relations: list[dict]) -> dict[str, int]:
+        added_nodes = 0
+        added_edges = 0
         with self.driver.session() as session:
-            session.execute_write(self._write_entities, entities)
-            session.execute_write(self._write_relations, relations)
-        return {"entities_added": len(entities), "relations_added": len(relations)}
-
-    @staticmethod
-    def _write_entities(tx, entities: list[dict]) -> None:
-        tx.run(
-            """
-            UNWIND $rows AS row
-            MERGE (n:Entity {name: row.name})
-            SET n.type = row.type,
-                n.description = coalesce(row.description, n.description, '')
-            """,
-            rows=entities,
-        )
-
-    @staticmethod
-    def _write_relations(tx, relations: list[dict]) -> None:
-        for relation in relations:
-            rel = relation["relation"]
-            if not _REL_TYPE.match(rel):
-                continue
-            tx.run(
-                f"""
-                MATCH (a:Entity {{name: $head}})
-                MATCH (b:Entity {{name: $tail}})
-                MERGE (a)-[r:`{rel}`]->(b)
-                SET r.evidence = $evidence,
-                    r.confidence = $confidence
+            result = session.run(
+                """
+                UNWIND $rows AS row
+                MERGE (n:Entity {name: row.name})
+                ON CREATE SET n.type = row.type,
+                              n.description = coalesce(row.description, '')
+                ON MATCH SET n.description =
+                    CASE WHEN row.description IS NULL OR row.description = ''
+                         THEN n.description ELSE row.description END
                 """,
-                head=relation["head"],
-                tail=relation["tail"],
-                evidence=relation.get("evidence", ""),
-                confidence=float(relation.get("confidence", 0.0)),
+                rows=entities,
             )
+            added_nodes = result.consume().counters.nodes_created
+
+            for relation in relations:
+                rel = relation["relation"]
+                if not _REL_TYPE.match(rel):
+                    continue
+                result = session.run(
+                    f"""
+                    MATCH (a:Entity {{name: $head}})
+                    MATCH (b:Entity {{name: $tail}})
+                    MERGE (a)-[r:`{rel}`]->(b)
+                    SET r.evidence = $evidence,
+                        r.confidence = $confidence
+                    """,
+                    head=relation["head"],
+                    tail=relation["tail"],
+                    evidence=relation.get("evidence", ""),
+                    confidence=float(relation.get("confidence", 0.0)),
+                )
+                added_edges += result.consume().counters.relationships_created
+
+        return {"entities_added": added_nodes, "relations_added": added_edges}
 
     def find_entities(self, text: str, limit: int = 8) -> list[str]:
         with self.driver.session() as session:

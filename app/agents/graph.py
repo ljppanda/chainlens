@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from functools import lru_cache
 from typing import Any
 
@@ -27,6 +28,7 @@ from ..retrieval.hybrid import (
     format_doc_context,
     format_graph_context,
     graph_context,
+    link_entities,
 )
 from .state import AgentState
 
@@ -34,8 +36,9 @@ MAX_ROUNDS = 2
 MAX_EVIDENCE_CHARS = 6000
 
 PLANNER_SYSTEM = """你是产业链投研任务的规划器。
-给定用户问题，拆解为 2-4 个可验证的子问题，并识别问题中涉及的产业链实体。
-实体类型必须来自给定本体。如果上一轮评审指出了证据缺口，本轮必须针对缺口生成新的子问题。
+给定用户问题，拆解为 2-4 个递进的子问题，围绕：分析对象、传导路径、影响结果、证据缺口。
+同时识别问题中涉及的产业链实体，实体类型必须来自给定本体。
+如果上一轮评审指出了证据缺口，本轮必须针对缺口生成新的子问题。
 只输出 JSON：{"sub_questions": ["..."], "entities": [{"name": "...", "type": "..."}]}"""
 
 ANALYST_SYSTEM = """你是严谨的产业链分析师。
@@ -99,11 +102,14 @@ def planner_node(state: AgentState) -> dict[str, Any]:
     data = llm.chat_json(PLANNER_SYSTEM, user)
 
     sub_questions = [str(item) for item in data.get("sub_questions", []) if str(item).strip()]
-    entities = [
+    llm_entities = [
         str(item.get("name", "")).strip()
         for item in data.get("entities", [])
         if str(item.get("name", "")).strip()
     ]
+    # 图谱名称匹配优先，避免 LLM 漏掉问题里明确出现的实体
+    linked_entities = link_entities(state["question"])
+    entities = list(dict.fromkeys(linked_entities + llm_entities))
     merged = list(dict.fromkeys(state.get("seed_entities", []) + entities))
     return {
         "plan": sub_questions or [state["question"]],
@@ -206,10 +212,13 @@ def get_agent():
     return build_agent()
 
 
-def run_agent(question: str, thread_id: str = "default") -> dict[str, Any]:
+def run_agent(question: str, thread_id: str | None = None) -> dict[str, Any]:
     agent = get_agent()
-    config = {"configurable": {"thread_id": thread_id}}
-    return agent.invoke({"question": question}, config=config)
+    thread = thread_id or uuid.uuid4().hex[:12]
+    config = {"configurable": {"thread_id": thread}}
+    result = agent.invoke({"question": question}, config=config)
+    result["thread_id"] = thread
+    return result
 
 
 def extract_citations(report: str) -> list[str]:

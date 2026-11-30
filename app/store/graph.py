@@ -1,0 +1,299 @@
+"""图存储抽象：NetworkX（本地零依赖）与 Neo4j（生产）两套实现。
+
+统一接口便于本地开发与线上部署切换，也方便做"图检索 vs 纯向量"的消融实验。
+"""
+
+from __future__ import annotations
+
+import pickle
+import re
+from abc import ABC, abstractmethod
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import networkx as nx
+
+from ..config import BASE_DIR, get_settings
+
+_REL_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class GraphStore(ABC):
+    @abstractmethod
+    def upsert(self, entities: list[dict], relations: list[dict]) -> dict[str, int]:
+        ...
+
+    @abstractmethod
+    def find_entities(self, text: str, limit: int = 8) -> list[str]:
+        ...
+
+    @abstractmethod
+    def search(self, names: list[str], hops: int = 2, limit: int = 80) -> dict[str, Any]:
+        ...
+
+    @abstractmethod
+    def stats(self) -> dict[str, Any]:
+        ...
+
+
+class NetworkXGraphStore(GraphStore):
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path
+        self.graph = nx.MultiDiGraph()
+        if path and path.exists():
+            try:
+                with path.open("rb") as handle:
+                    loaded = pickle.load(handle)
+                if isinstance(loaded, nx.MultiDiGraph):
+                    self.graph = loaded
+            except Exception:
+                self.graph = nx.MultiDiGraph()
+
+    def _persist(self) -> None:
+        if not self.path:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("wb") as handle:
+            pickle.dump(self.graph, handle)
+
+    def upsert(self, entities: list[dict], relations: list[dict]) -> dict[str, int]:
+        added_nodes = 0
+        for entity in entities:
+            name = entity["name"]
+            if self.graph.has_node(name):
+                self.graph.nodes[name]["description"] = (
+                    entity.get("description") or self.graph.nodes[name].get("description", "")
+                )
+                continue
+            self.graph.add_node(
+                name,
+                type=entity.get("type", "Unknown"),
+                description=entity.get("description", ""),
+            )
+            added_nodes += 1
+
+        added_edges = 0
+        for relation in relations:
+            head, tail, rel = relation["head"], relation["tail"], relation["relation"]
+            if not (self.graph.has_node(head) and self.graph.has_node(tail)):
+                continue
+            if not _REL_TYPE.match(rel):
+                continue
+            if self.graph.has_edge(head, tail, key=rel):
+                continue
+            self.graph.add_edge(
+                head,
+                tail,
+                key=rel,
+                relation=rel,
+                evidence=relation.get("evidence", ""),
+                confidence=float(relation.get("confidence", 0.0)),
+            )
+            added_edges += 1
+
+        if added_nodes or added_edges:
+            self._persist()
+        return {"entities_added": added_nodes, "relations_added": added_edges}
+
+    def find_entities(self, text: str, limit: int = 8) -> list[str]:
+        hits = [name for name in self.graph.nodes if name in text]
+        hits.sort(key=len, reverse=True)
+        return hits[:limit]
+
+    def search(self, names: list[str], hops: int = 2, limit: int = 80) -> dict[str, Any]:
+        seeds = [name for name in names if self.graph.has_node(name)]
+        if not seeds:
+            return {"seeds": [], "nodes": [], "edges": []}
+
+        order: list[str] = list(dict.fromkeys(seeds))
+        visited: set[str] = set(order)
+        frontier: list[str] = list(order)
+        for _ in range(max(1, hops)):
+            if len(order) >= limit:
+                break
+            next_frontier: list[str] = []
+            for node in frontier:
+                for neighbor in list(self.graph.successors(node)) + list(self.graph.predecessors(node)):
+                    if neighbor not in visited:
+                        visited.add(neighbor)
+                        order.append(neighbor)
+                        next_frontier.append(neighbor)
+            frontier = next_frontier
+
+        nodes = order[:limit]
+        node_set = set(nodes)
+        edges = []
+        for head, tail, key, data in self.graph.edges(keys=True, data=True):
+            if head in node_set and tail in node_set:
+                edges.append(
+                    {
+                        "head": head,
+                        "tail": tail,
+                        "relation": data.get("relation", key),
+                        "evidence": data.get("evidence", ""),
+                        "confidence": data.get("confidence", 0.0),
+                    }
+                )
+
+        return {
+            "seeds": seeds,
+            "nodes": [
+                {
+                    "name": name,
+                    "type": self.graph.nodes[name].get("type", "Unknown"),
+                    "description": self.graph.nodes[name].get("description", ""),
+                }
+                for name in nodes
+            ],
+            "edges": edges,
+        }
+
+    def stats(self) -> dict[str, Any]:
+        types: dict[str, int] = {}
+        for _, data in self.graph.nodes(data=True):
+            key = data.get("type", "Unknown")
+            types[key] = types.get(key, 0) + 1
+        return {
+            "backend": "networkx",
+            "nodes": self.graph.number_of_nodes(),
+            "edges": self.graph.number_of_edges(),
+            "types": types,
+        }
+
+
+class Neo4jGraphStore(GraphStore):
+    def __init__(self, uri: str, user: str, password: str) -> None:
+        from neo4j import GraphDatabase
+
+        self.driver = GraphDatabase.driver(uri, auth=(user, password))
+
+    def upsert(self, entities: list[dict], relations: list[dict]) -> dict[str, int]:
+        with self.driver.session() as session:
+            session.execute_write(self._write_entities, entities)
+            session.execute_write(self._write_relations, relations)
+        return {"entities_added": len(entities), "relations_added": len(relations)}
+
+    @staticmethod
+    def _write_entities(tx, entities: list[dict]) -> None:
+        tx.run(
+            """
+            UNWIND $rows AS row
+            MERGE (n:Entity {name: row.name})
+            SET n.type = row.type,
+                n.description = coalesce(row.description, n.description, '')
+            """,
+            rows=entities,
+        )
+
+    @staticmethod
+    def _write_relations(tx, relations: list[dict]) -> None:
+        for relation in relations:
+            rel = relation["relation"]
+            if not _REL_TYPE.match(rel):
+                continue
+            tx.run(
+                f"""
+                MATCH (a:Entity {{name: $head}})
+                MATCH (b:Entity {{name: $tail}})
+                MERGE (a)-[r:`{rel}`]->(b)
+                SET r.evidence = $evidence,
+                    r.confidence = $confidence
+                """,
+                head=relation["head"],
+                tail=relation["tail"],
+                evidence=relation.get("evidence", ""),
+                confidence=float(relation.get("confidence", 0.0)),
+            )
+
+    def find_entities(self, text: str, limit: int = 8) -> list[str]:
+        with self.driver.session() as session:
+            rows = session.run(
+                """
+                MATCH (n:Entity)
+                WHERE $text CONTAINS n.name
+                RETURN n.name AS name
+                ORDER BY size(n.name) DESC
+                LIMIT $limit
+                """,
+                text=text,
+                limit=limit,
+            )
+            return [row["name"] for row in rows]
+
+    def search(self, names: list[str], hops: int = 2, limit: int = 80) -> dict[str, Any]:
+        seeds = list(names)
+        if not seeds:
+            return {"seeds": [], "nodes": [], "edges": []}
+
+        with self.driver.session() as session:
+            path_rows = session.run(
+                f"""
+                MATCH p = (s:Entity)-[*1..{max(1, hops)}]-(t:Entity)
+                WHERE s.name IN $names
+                RETURN p
+                LIMIT $limit
+                """,
+                names=seeds,
+                limit=limit,
+            )
+            paths = [row["p"] for row in path_rows]
+
+            seed_rows = session.run(
+                "MATCH (n:Entity) WHERE n.name IN $names RETURN n",
+                names=seeds,
+            )
+            seed_nodes = [row["n"] for row in seed_rows]
+
+        nodes: dict[str, dict[str, Any]] = {}
+        edges: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+        for node in seed_nodes:
+            nodes[node.get("name")] = {
+                "name": node.get("name"),
+                "type": node.get("type", "Unknown"),
+                "description": node.get("description", ""),
+            }
+
+        for path in paths:
+            for node in path.nodes:
+                nodes[node.get("name")] = {
+                    "name": node.get("name"),
+                    "type": node.get("type", "Unknown"),
+                    "description": node.get("description", ""),
+                }
+            for relationship in path.relationships:
+                start = relationship.start_node.get("name")
+                end = relationship.end_node.get("name")
+                key = (start, end, relationship.type)
+                edges[key] = {
+                    "head": start,
+                    "tail": end,
+                    "relation": relationship.type,
+                    "evidence": relationship.get("evidence", ""),
+                    "confidence": relationship.get("confidence", 0.0),
+                }
+
+        return {
+            "seeds": [name for name in seeds if name in nodes],
+            "nodes": list(nodes.values()),
+            "edges": list(edges.values()),
+        }
+
+    def stats(self) -> dict[str, Any]:
+        with self.driver.session() as session:
+            nodes = session.run("MATCH (n:Entity) RETURN count(n) AS c").single()["c"]
+            edges = session.run("MATCH (:Entity)-[r]->(:Entity) RETURN count(r) AS c").single()["c"]
+            type_rows = session.run(
+                "MATCH (n:Entity) RETURN n.type AS type, count(*) AS c"
+            )
+            types = {(row["type"] or "Unknown"): row["c"] for row in type_rows}
+        return {"backend": "neo4j", "nodes": nodes, "edges": edges, "types": types}
+
+
+@lru_cache
+def get_graph_store() -> GraphStore:
+    settings = get_settings()
+    if settings.graph_backend.lower() == "neo4j":
+        return Neo4jGraphStore(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
+    return NetworkXGraphStore(BASE_DIR / ".data" / "graph.pkl")

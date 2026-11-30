@@ -1,0 +1,157 @@
+@prefix cl:   <https://chainlens.dev/ontology#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+<https://chainlens.dev/ontology> a owl:Ontology ;
+    rdfs:label "ChainLens 产业链本体" ;
+    rdfs:comment "面向新能源产业链分析的本体，约束实体类型、关系类型与推理规则。" ;
+    owl:versionInfo "0.1.0" .
+
+############################################################
+# 类 / Classes
+############################################################
+
+cl:Company a owl:Class ;
+    rdfs:label "企业" ;
+    rdfs:comment "产业链上的企业主体，如矿企、材料厂、电池厂、整车厂。" .
+
+cl:Product a owl:Class ;
+    rdfs:label "产品" ;
+    rdfs:comment "企业生产或交易的标的物。" .
+
+cl:Material a owl:Class ;
+    rdfs:subClassOf cl:Product ;
+    rdfs:label "材料" ;
+    rdfs:comment "用于电池制造的原材料与中间材料。" .
+
+cl:Technology a owl:Class ;
+    rdfs:label "技术" ;
+    rdfs:comment "如磷酸铁锂、三元、固态电池等技术路线。" .
+
+cl:ChainStage a owl:Class ;
+    rdfs:label "产业链环节" ;
+    rdfs:comment "从锂矿开采到整车制造、电池回收的环节。" .
+
+cl:Event a owl:Class ;
+    rdfs:label "事件" ;
+    rdfs:comment "价格波动、扩产、并购、技术突破等。" .
+
+cl:Policy a owl:Class ;
+    rdfs:label "政策" ;
+    rdfs:comment "补贴、税收、准入等政策。" .
+
+cl:Person a owl:Class ;
+    rdfs:label "人物" ;
+    rdfs:comment "高管、创始人、技术专家。" .
+
+cl:Region a owl:Class ;
+    rdfs:label "地区" ;
+    rdfs:comment "省、市、国家等地理区域。" .
+
+############################################################
+# 对象属性 / Object Properties
+############################################################
+
+cl:supplies a owl:ObjectProperty ;
+    rdfs:label "供应" ;
+    rdfs:comment "上游企业向下游企业供货。" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:Company .
+
+cl:produces a owl:ObjectProperty ;
+    rdfs:label "生产" ;
+    rdfs:comment "企业生产某产品/材料。" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:Product .
+
+cl:customerOf a owl:ObjectProperty ;
+    rdfs:label "客户" ;
+    rdfs:comment "企业的客户关系。" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:Company .
+
+cl:competesWith a owl:ObjectProperty, owl:SymmetricProperty ;
+    rdfs:label "竞争" ;
+    rdfs:comment "同一环节内的竞争关系。" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:Company .
+
+cl:subsidiaryOf a owl:ObjectProperty, owl:TransitiveProperty ;
+    rdfs:label "子公司" ;
+    rdfs:comment "控股/参股形成的隶属关系。" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:Company .
+
+cl:investsIn a owl:ObjectProperty ;
+    rdfs:label "投资" ;
+    rdfs:comment "企业对外投资。" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:Company .
+
+cl:upstreamOf a owl:ObjectProperty, owl:TransitiveProperty ;
+    rdfs:label "上游" ;
+    rdfs:comment "位于产业链更上游，支持传递闭包推理。" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:Company .
+
+cl:locatedIn a owl:ObjectProperty ;
+    rdfs:label "位于" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:Region .
+
+cl:partOfStage a owl:ObjectProperty ;
+    rdfs:label "属于环节" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:ChainStage .
+
+cl:hasTechnology a owl:ObjectProperty ;
+    rdfs:label "采用技术" ;
+    rdfs:domain cl:Company ;
+    rdfs:range cl:Technology .
+
+cl:affects a owl:ObjectProperty ;
+    rdfs:label "影响" ;
+    rdfs:comment "事件或政策对企业的传导影响。" ;
+    rdfs:range cl:Company .
+
+cl:involves a owl:ObjectProperty ;
+    rdfs:label "涉及" ;
+    rdfs:comment "事件涉及的产品、环节或人物。" .
+
+############################################################
+# 数据属性 / Datatype Properties
+############################################################
+
+cl:name a owl:DatatypeProperty ;
+    rdfs:label "名称" ;
+    rdfs:domain cl:Company ;
+    rdfs:range xsd:string .
+
+cl:stockCode a owl:DatatypeProperty ;
+    rdfs:label "股票代码" ;
+    rdfs:domain cl:Company ;
+    rdfs:range xsd:string .
+
+cl:description a owl:DatatypeProperty ;
+    rdfs:label "描述" ;
+    rdfs:range xsd:string .
+
+cl:confidence a owl:DatatypeProperty ;
+    rdfs:label "置信度" ;
+    rdfs:comment "抽取结果的置信度，取值 0~1。" ;
+    rdfs:range xsd:decimal .
+
+cl:sourceUrl a owl:DatatypeProperty ;
+    rdfs:label "来源链接" ;
+    rdfs:range xsd:string .
+
+cl:eventDate a owl:DatatypeProperty ;
+    rdfs:label "事件时间" ;
+    rdfs:domain cl:Event ;
+    rdfs:range xsd:date .
+
+cl:eventType a owl:DatatypeProperty ;
+    rdfs:label "事件类型" ;
+    rdfs:domain cl:Event ;
+    rdfs:range xsd:string .

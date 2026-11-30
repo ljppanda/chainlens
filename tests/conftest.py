@@ -1,0 +1,23 @@
+"""测试环境隔离：在导入 app 之前覆盖数据库等配置。"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = ROOT / ".data"
+DATA_DIR.mkdir(exist_ok=True)
+
+TEST_DB = DATA_DIR / "test_chainlens.db"
+if TEST_DB.exists():
+    TEST_DB.unlink()
+
+os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB.as_posix()}"
+os.environ["GRAPH_BACKEND"] = "networkx"
+os.environ["VECTOR_BACKEND"] = "chroma"
+os.environ["REDIS_URL"] = ""
+os.environ["JWT_SECRET"] = "test-only-secret-0123456789abcdef"
+os.environ["ADMIN_USERNAME"] = "admin"
+os.environ["ADMIN_PASSWORD"] = "admin12345"
+os.environ["ALLOW_REGISTRATION"] = "true"

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -26,6 +26,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 from ..config import BASE_DIR, get_settings
 
 
+def utcnow() -> datetime:
+    """统一使用 naive UTC，兼容 MySQL DATETIME 与 SQLite。"""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -42,7 +47,7 @@ class Document(Base):
     source: Mapped[str] = mapped_column(String(255), default="")
     uri: Mapped[str] = mapped_column(String(512), default="")
     content_hash: Mapped[str] = mapped_column(String(64), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class Chunk(Base):
@@ -52,7 +57,7 @@ class Chunk(Base):
     doc_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("documents.id"), index=True)
     ord: Mapped[int] = mapped_column(Integer, default=0)
     text: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class AgentRun(Base):
@@ -65,7 +70,7 @@ class AgentRun(Base):
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     tokens: Mapped[int] = mapped_column(Integer, default=0)
     cost: Mapped[float] = mapped_column(Float, default=0.0)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class EvalCase(Base):
@@ -76,7 +81,7 @@ class EvalCase(Base):
     gold_answer: Mapped[str] = mapped_column(Text, default="")
     gold_evidence: Mapped[str] = mapped_column(Text, default="")
     tags: Mapped[str] = mapped_column(String(255), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class EvalRun(Base):
@@ -88,7 +93,7 @@ class EvalRun(Base):
     faithfulness: Mapped[float] = mapped_column(Float, default=0.0)
     relevance: Mapped[float] = mapped_column(Float, default=0.0)
     passed: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 def _database_url() -> str:
@@ -112,6 +117,9 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
 def init_db() -> None:
+    # 确保 RBAC 模型注册到同一个 Base.metadata
+    from ..auth import models as _auth_models  # noqa: F401
+
     Base.metadata.create_all(engine)
 
 

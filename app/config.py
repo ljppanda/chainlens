@@ -54,6 +54,15 @@ class Settings(BaseSettings):
 
     cache_threshold: float = 0.92
 
+    # ---------- 认证与权限 ----------
+    jwt_secret: str = "dev-only-change-me-0123456789abcdef"
+    jwt_algorithm: str = "HS256"
+    access_token_minutes: int = 60
+    refresh_token_days: int = 7
+    allow_registration: bool = True
+    admin_username: str = "admin"
+    admin_password: str = "admin12345"
+
 
 def resolve_path(value: str) -> Path:
     path = Path(value)

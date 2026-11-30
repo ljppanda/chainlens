@@ -66,6 +66,7 @@
 | **OWL / SHACL / rdflib** | 本体定义、抽取约束、schema 校验 | 差异化核心 |
 | **bge-m3 + bge-reranker** | 中文 embedding 与重排 | 可选本地部署 |
 | **FastAPI + SSE** | 流式 API | 前端可接 Next.js/Vue |
+| **JWT + PBKDF2** | 认证与 RBAC | 与 Django auth 同构，不引入重依赖 |
 
 ---
 
@@ -107,6 +108,7 @@ chainlens/
 ├─ app/
 │  ├─ config.py              # 环境变量与路径
 │  ├─ llm.py                 # OpenAI 兼容 chat / embedding
+│  ├─ auth/                  # RBAC：用户/角色/权限/审计 + JWT
 │  ├─ ontology/loader.py     # OWL 解析、校验、抽取 schema
 │  ├─ store/
 │  │  ├─ graph.py            # GraphStore: NetworkX / Neo4j
@@ -169,19 +171,35 @@ python scripts/ingest_seed.py
 ### 6.2 完整模式（Docker）
 
 ```bash
-docker compose up -d mysql redis neo4j milvus
+docker compose up -d
+docker compose ps        # 6 个服务都应为 healthy
 ```
 
-在 `.env` 中切换：
+> - MySQL 映射在 **3307**，避免与本机 3306 冲突；
+> - MinIO 官方镜像已下架，compose 使用社区镜像 `pgsty/minio`；
+> - 首次拉镜像约 2GB，Neo4j 首次启动需要 20~40 秒。
+
+在 `.env` 中切换到完整栈（仓库里的 `.env` 已按此配置，只差 LLM key）：
 
 ```env
 GRAPH_BACKEND=neo4j
 VECTOR_BACKEND=milvus
 REDIS_URL=redis://localhost:6379/0
-DATABASE_URL=mysql+pymysql://chainlens:chainlens123@localhost:3306/chainlens?charset=utf8mb4
+DATABASE_URL=mysql+pymysql://chainlens:chainlens123@localhost:3307/chainlens?charset=utf8mb4
+```
+
+启动应用后跑一遍全栈冒烟测试：
+
+```bash
+python scripts/smoke_test.py
+# MySQL OK / Redis OK / Neo4j OK / Milvus OK / RBAC OK
 ```
 
 Neo4j Browser：<http://localhost:7474>（neo4j / chainlens123）
+MinIO Console：<http://localhost:9001>（minioadmin / minioadmin）
+
+> 若 `docker` 命令不在 PATH：Docker Desktop 默认安装在
+> `%LOCALAPPDATA%\Programs\DockerDesktop\resources\bin`，重启终端或手动加入 PATH。
 
 ---
 
@@ -191,28 +209,100 @@ Neo4j Browser：<http://localhost:7474>（neo4j / chainlens123）
 # 健康检查
 curl http://localhost:8000/health
 
-# 同步问答
+# 登录（表单），拿到 access token
+TOKEN=$(curl -s -X POST http://localhost:8000/api/auth/login \
+  -d "username=admin&password=admin12345" \
+  | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
+
+# 注册普通用户（默认 viewer）
+curl -X POST http://localhost:8000/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"username":"alice","password":"pass12345"}'
+
+# 同步问答（需要 chat:ask）
 curl -X POST http://localhost:8000/api/ask/sync \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
   -d '{"question": "碳酸锂价格下跌会通过哪些环节影响宁德时代和赣锋锂业？"}'
 
 # 流式问答（SSE，按 Agent 节点推送）
 curl -N -X POST http://localhost:8000/api/ask \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
   -d '{"question": "赣锋锂业在产业链中的位置和主要风险是什么？"}'
 
-# 知识入库
+# 知识入库（需要 ingest:write，viewer 会 403）
 curl -X POST http://localhost:8000/api/ingest \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
   -d '{"title":"某公司公告","source":"manual","text":"……至少 20 字……"}'
 
-# 图谱子图
-curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2"
+# 图谱子图（需要 graph:read）
+curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2" \
+  -H "Authorization: Bearer $TOKEN"
 ```
+
+> Swagger 页面右上角 **Authorize** 可以直接用账号密码登录，后续接口自动带 token。
 
 ---
 
-## 8. 评测计划
+## 8. 权限架构（RBAC）
+
+权限层按 Django `auth` 的语义实现：用户—角色—权限三级模型，超级用户绕过检查，所有敏感操作写审计日志。
+
+```
+User ──< user_roles >── Role ──< role_permissions >── Permission
+  │
+  └── AuditLog（登录、失败登录、注册、入库、问答、管理操作）
+```
+
+### 8.1 角色与权限
+
+| 角色 | 权限 |
+|---|---|
+| `admin` | 全部权限（同时是 superuser） |
+| `analyst` | `chat:ask`、`graph:read`、`ingest:write` |
+| `viewer` | `chat:ask`、`graph:read`（注册后的默认角色） |
+
+| 权限码 | 说明 | 保护的接口 |
+|---|---|---|
+| `chat:ask` | 发起问答 | `/api/ask`、`/api/ask/sync` |
+| `graph:read` | 查看图谱 | `/api/graph`、`/api/entities` |
+| `ingest:write` | 知识入库 | `/api/ingest` |
+| `admin:user` | 用户与角色管理 | `/api/admin/users`、`/api/admin/roles` |
+| `admin:audit` | 查看审计 | `/api/admin/audit` |
+
+### 8.2 实现要点
+
+- **密码哈希**：PBKDF2-SHA256，60 万次迭代，格式与 Django 一致（`pbkdf2_sha256$iterations$salt$hash`），仅用标准库；
+- **JWT**：access token 60 分钟、refresh token 7 天，HS256；
+- **依赖注入**：`Depends(require_permissions("ingest:write"))`，superuser 直接放行；
+- **初始化**：应用启动时 `bootstrap_rbac()` 幂等创建权限、角色和默认管理员；
+- **默认管理员**：由 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 控制（默认 `admin` / `admin12345`，仅首次创建）；
+- **审计**：登录成功/失败、注册、入库、问答、角色分配、禁用用户均落 `audit_logs`。
+
+### 8.3 认证接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/auth/register` | 注册，默认 `viewer` |
+| POST | `/api/auth/login` | 表单登录，返回 access + refresh |
+| POST | `/api/auth/refresh` | 刷新 access token |
+| GET | `/api/auth/me` | 当前用户、角色、权限 |
+| GET | `/api/admin/users` | 用户列表 |
+| POST | `/api/admin/users/{id}/roles` | 分配角色 |
+| PATCH | `/api/admin/users/{id}` | 启用/禁用 |
+| GET/POST | `/api/admin/roles` | 角色列表 / 新建角色 |
+| GET | `/api/admin/permissions` | 权限列表 |
+| GET | `/api/admin/audit` | 审计日志 |
+
+### 8.4 为什么没有直接换 Django
+
+核心链路是 **SSE 长连接 + 异步 Agent 编排**，FastAPI 更贴合；Django 的优势主要在自带 Admin 与 ORM。这里保留了 Django 的权限语义与密码格式，后续如果需要现成后台，可以加一个共享 MySQL 的 Django IAM 服务，不影响 Agent 主链路。
+
+> 生产部署务必修改 `JWT_SECRET`、`ADMIN_PASSWORD`，并关闭 `ALLOW_REGISTRATION`。
+
+## 9. 评测计划
 
 | 维度 | 指标 | 做法 |
 |---|---|---|
@@ -227,20 +317,23 @@ curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2"
 
 ---
 
-## 9. 简历写法（跑完评测后替换数字）
+## 10. 简历写法（跑完评测后替换数字）
 
 - 设计 **Ontology 驱动**的知识构建流水线，用 OWL/SHACL 约束 LLM 抽取，非法关系产出从 X% 降至 Y%，实体链接准确率 Z%。
 - 基于 **LangGraph** 实现 6 个 Agent 的协作编排，支持并行检索、生成-批判循环与断点恢复，端到端任务成功率提升 X%。
 - 构建 **图 + 向量** 双通道混合检索与图感知重排，多跳问题 Recall@5 从 X 提升至 Y，P95 延迟降低 Z%。
+- 设计 **JWT + RBAC** 权限体系，用户/角色/权限三级模型 + 接口级鉴权 + 审计日志，支持 5 类权限点与 3 种内置角色。
 - 引入 Redis **语义缓存**，重复问题 token 成本下降 X%，缓存命中率 Y%。
 
 ---
 
-## 10. 已知限制
+## 11. 已知限制
 
 - 语义缓存为线性扫描实现，生产应换 RediSearch KNN 或向量库缓存集合；
 - 引用编号 `[S1]` 按单轮证据重排，跨轮次可能需要稳定 ID；
 - 实体对齐目前是"名称精确匹配 + LLM 兜底"，尚未做 embedding 聚类与同义词表；
 - NetworkX 模式为单进程内存 + pickle 持久化，多 worker 下需切 Neo4j；
 - 实体主键目前是 `name`，跨类型同名实体会被合并；生产建议改为 `(type, name)` 复合键或稳定实体 ID；
+- RBAC 目前是单租户模型，未做组织/租户隔离与细粒度数据权限；
+- 默认管理员与 JWT 密钥必须在部署前替换；
 - 示例语料仅用于技术演示，不构成投资建议。

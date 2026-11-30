@@ -126,6 +126,7 @@ class MilvusVectorStore(VectorStore):
                 vector_field_name="vector",
                 metric_type="COSINE",
                 auto_id=False,
+                consistency_level="Strong",
             )
 
     @property
@@ -150,6 +151,8 @@ class MilvusVectorStore(VectorStore):
             for index in range(len(ids))
         ]
         self.client.upsert(collection_name=self.collection, data=rows)
+        # demo 规模下用 flush + Strong consistency 保证写后即查
+        self.client.flush(collection_name=self.collection)
         return len(rows)
 
     def search(self, query_embedding, top_k=6) -> list[dict[str, Any]]:
@@ -158,6 +161,7 @@ class MilvusVectorStore(VectorStore):
             data=[query_embedding],
             limit=top_k,
             output_fields=["text", "metadata"],
+            consistency_level="Strong",
         )
         items = []
         for hit in results[0] if results else []:

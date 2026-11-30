@@ -1,5 +1,13 @@
 # ChainLens 实施路线图
 
+## 已完成（v0.2）
+
+- [x] Docker 全栈：MySQL(3307) / Redis / Neo4j / Milvus，6 容器 healthy
+- [x] RBAC：User / Role / Permission、JWT、接口级鉴权、审计日志
+- [x] OWL 本体 + 受约束抽取 + 图/向量混合检索
+- [x] LangGraph 多 Agent 编排 + SSE 流式
+- [x] 8 个单元测试 + 全栈冒烟测试（`scripts/smoke_test.py`）
+
 ## 目标
 
 用 6 周（业余时间）完成一个可演示、可评测、可讲清楚技术取舍的产业链多 Agent 分析系统。

@@ -95,7 +95,7 @@ def planner_node(state: AgentState) -> dict[str, Any]:
     ontology = get_ontology()
     critique = state.get("critique") or ""
     user = f"""【本体实体类型】{ontology.entity_names}
-【用户问题】{state['question']}
+【用户问题】{state["question"]}
 【上一轮评审意见】{critique or "无"}
 【已有子问题】{state.get("plan", [])}
 """
@@ -103,12 +103,10 @@ def planner_node(state: AgentState) -> dict[str, Any]:
 
     sub_questions = [str(item) for item in data.get("sub_questions", []) if str(item).strip()]
     llm_entities = [
-        str(item.get("name", "")).strip()
-        for item in data.get("entities", [])
-        if str(item.get("name", "")).strip()
+        str(item.get("name", "")).strip() for item in data.get("entities", []) if str(item.get("name", "")).strip()
     ]
-    # 图谱名称匹配优先，避免 LLM 漏掉问题里明确出现的实体
-    linked_entities = link_entities(state["question"])
+    # 图谱名称匹配优先，避免 LLM 漏掉问题里明确出现的实体；纯向量消融不做实体链接
+    linked_entities = [] if state.get("retrieval_mode") == "vector_only" else link_entities(state["question"])
     entities = list(dict.fromkeys(linked_entities + llm_entities))
     merged = list(dict.fromkeys(state.get("seed_entities", []) + entities))
     return {
@@ -119,19 +117,26 @@ def planner_node(state: AgentState) -> dict[str, Any]:
 
 
 def graph_scout_node(state: AgentState) -> dict[str, Any]:
+    if state.get("retrieval_mode") == "vector_only":
+        return {"graph_evidence": [{"nodes": [], "edges": []}]}
     context = graph_context(state.get("seed_entities", []), hops=2, limit=30)
-    return {"graph_evidence": [context]}
+    update: dict[str, Any] = {"graph_evidence": [context]}
+    if context.get("degraded"):
+        update["degraded"] = ["graph"]
+    return update
 
 
 def doc_scout_node(state: AgentState) -> dict[str, Any]:
+    if state.get("retrieval_mode") == "graph_only":
+        return {"doc_evidence": []}
     docs = doc_context(state["question"], boost_terms=state.get("seed_entities", []), top_k=6)
     return {"doc_evidence": docs}
 
 
 def analyst_node(state: AgentState) -> dict[str, Any]:
     llm = get_llm()
-    user = f"""【用户问题】{state['question']}
-【子问题】{state.get('plan', [])}
+    user = f"""【用户问题】{state["question"]}
+【子问题】{state.get("plan", [])}
 【证据】
 {_evidence_block(state)}
 """
@@ -141,9 +146,9 @@ def analyst_node(state: AgentState) -> dict[str, Any]:
 
 def critic_node(state: AgentState) -> dict[str, Any]:
     llm = get_llm()
-    user = f"""【用户问题】{state['question']}
+    user = f"""【用户问题】{state["question"]}
 【分析草稿】
-{state.get('analysis', '')}
+{state.get("analysis", "")}
 
 【证据】
 {_evidence_block(state)}
@@ -158,12 +163,12 @@ def critic_node(state: AgentState) -> dict[str, Any]:
 
 def writer_node(state: AgentState) -> dict[str, Any]:
     llm = get_llm()
-    user = f"""【用户问题】{state['question']}
+    user = f"""【用户问题】{state["question"]}
 【分析草稿】
-{state.get('analysis', '')}
+{state.get("analysis", "")}
 
 【评审意见】
-{state.get('critique', '') or "无"}
+{state.get("critique", "") or "无"}
 
 【证据】
 {_evidence_block(state)}
@@ -175,6 +180,8 @@ def writer_node(state: AgentState) -> dict[str, Any]:
 
 
 def route_after_critic(state: AgentState) -> str:
+    if not state.get("use_critic", True):
+        return "write"
     if state.get("needs_revision") and state.get("rounds", 0) < MAX_ROUNDS:
         return "revise"
     return "write"
@@ -212,11 +219,24 @@ def get_agent():
     return build_agent()
 
 
-def run_agent(question: str, thread_id: str | None = None) -> dict[str, Any]:
+def run_agent(
+    question: str,
+    thread_id: str | None = None,
+    *,
+    retrieval_mode: str = "hybrid",
+    use_critic: bool = True,
+) -> dict[str, Any]:
     agent = get_agent()
     thread = thread_id or uuid.uuid4().hex[:12]
     config = {"configurable": {"thread_id": thread}}
-    result = agent.invoke({"question": question}, config=config)
+    result = agent.invoke(
+        {
+            "question": question,
+            "retrieval_mode": retrieval_mode,
+            "use_critic": use_critic,
+        },
+        config=config,
+    )
     result["thread_id"] = thread
     return result
 

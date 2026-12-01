@@ -18,6 +18,17 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "ChainLens"
+    environment: str = "dev"  # dev | staging | prod
+    log_level: str = "INFO"
+    cors_origins: str = "*"  # 逗号分隔；生产应显式配置
+
+    # 限流（Redis 不可用时自动退化为进程内计数）
+    rate_limit_enabled: bool = True
+    rate_limit_ask_per_minute: int = 20
+    rate_limit_login_per_minute: int = 10
+    rate_limit_register_per_hour: int = 10
+
+    metrics_enabled: bool = True
 
     # LLM（任意 OpenAI 兼容服务）
     llm_base_url: str = "https://api.deepseek.com/v1"
@@ -62,6 +73,7 @@ class Settings(BaseSettings):
     allow_registration: bool = True
     admin_username: str = "admin"
     admin_password: str = "admin12345"
+    password_min_length: int = 8
 
 
 def resolve_path(value: str) -> Path:

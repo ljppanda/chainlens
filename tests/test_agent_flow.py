@@ -10,7 +10,9 @@ from app.agents import graph as graph_module
 class FakeLLM:
     def chat(self, system: str, user: str, **kwargs) -> str:
         if "规划器" in system:
-            return '{"sub_questions": ["宁德时代的供应商有哪些？"], "entities": [{"name": "宁德时代", "type": "Company"}]}'
+            return (
+                '{"sub_questions": ["宁德时代的供应商有哪些？"], "entities": [{"name": "宁德时代", "type": "Company"}]}'
+            )
         if "事实核查员" in system:
             return '{"needs_revision": false, "critique": "证据充分", "missing": []}'
         if "分析师" in system:

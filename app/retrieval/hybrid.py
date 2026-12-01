@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 from ..config import resolve_path
 from ..llm import get_llm
+from ..metrics import METRICS
+from ..observability import get_logger
 from ..ontology.loader import get_ontology
 from ..store.graph import get_graph_store
 from ..store.vector import get_vector_store
+
+logger = get_logger(__name__)
 
 LINK_SYSTEM = """你是实体链接器。从问题中识别出产业链相关的实体名称。
 只能使用本体中的实体类型；没有把握时返回空数组。只输出 JSON。"""
@@ -18,7 +21,15 @@ LINK_SYSTEM = """你是实体链接器。从问题中识别出产业链相关的
 
 def link_entities(question: str, limit: int = 8) -> list[str]:
     store = get_graph_store()
-    names = store.find_entities(question, limit)
+    try:
+        names = store.find_entities(question, limit)
+    except Exception as exc:  # noqa: BLE001 - 图库故障不应阻断问答
+        METRICS.inc("chainlens_retrieval_degraded_total", {"component": "graph_link"})
+        logger.warning(
+            "图谱实体链接失败，降级为 LLM 抽取",
+            extra={"extra_fields": {"error": str(exc)}},
+        )
+        names = []
     if names:
         return names
 
@@ -39,7 +50,15 @@ def link_entities(question: str, limit: int = 8) -> list[str]:
 
 
 def graph_context(names: list[str], hops: int = 2, limit: int = 80) -> dict[str, Any]:
-    return get_graph_store().search(names, hops=hops, limit=limit)
+    try:
+        return get_graph_store().search(names, hops=hops, limit=limit)
+    except Exception as exc:  # noqa: BLE001 - 图库故障时降级为纯文档证据
+        METRICS.inc("chainlens_retrieval_degraded_total", {"component": "graph_search"})
+        logger.warning(
+            "图谱检索失败，降级为纯文档证据",
+            extra={"extra_fields": {"error": str(exc), "names": names}},
+        )
+        return {"seeds": [], "nodes": [], "edges": [], "degraded": True}
 
 
 def _fallback_documents(question: str, top_k: int) -> list[dict[str, Any]]:
@@ -101,9 +120,7 @@ def format_graph_context(graph: dict[str, Any]) -> str:
     edges = graph.get("edges", [])
     if not nodes:
         return "（图谱未命中相关实体）"
-    node_lines = [
-        f"- {node['name']}（{node['type']}）：{node.get('description', '')}" for node in nodes
-    ]
+    node_lines = [f"- {node['name']}（{node['type']}）：{node.get('description', '')}" for node in nodes]
     edge_lines = [
         f"- {edge['head']} --{edge['relation']}--> {edge['tail']}"
         f"（置信度 {edge.get('confidence', 0):.2f}；证据：{edge.get('evidence', '')}）"

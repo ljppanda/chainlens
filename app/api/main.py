@@ -1,4 +1,12 @@
-"""FastAPI 服务层：认证 / 权限、SSE 流式问答、知识入库与图谱查询。"""
+"""FastAPI 服务层：认证 / 权限、SSE 流式问答、知识入库与图谱查询。
+
+企业级约定：
+- 所有请求生成 / 透传 X-Request-ID，日志与审计可串联；
+- 统一结构化日志 + Prometheus 指标 + 安全响应头；
+- 关键接口按用户 / IP 限流；
+- 图库或向量库故障时降级，不阻断整体问答；
+- /healthz 存活探针、/readyz 就绪探针、/metrics 指标端点。
+"""
 
 from __future__ import annotations
 
@@ -6,11 +14,15 @@ import json
 import time
 import uuid
 from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from ..agents.graph import get_agent
 from ..auth.deps import require_permissions
@@ -18,38 +30,156 @@ from ..auth.models import User
 from ..auth.router import admin_router
 from ..auth.router import router as auth_router
 from ..auth.service import bootstrap_rbac, log_audit
+from ..config import get_settings
 from ..ingest.pipeline import bootstrap, ingest_text
 from ..llm import get_llm
+from ..metrics import METRICS
+from ..observability import (
+    configure_logging,
+    current_request_id,
+    get_logger,
+    request_id_var,
+)
+from ..ratelimit import user_rate_limit
 from ..retrieval.hybrid import link_entities
 from ..store.cache import get_cache
 from ..store.graph import get_graph_store
+from ..store.mysql import engine
 from ..store.vector import get_vector_store
+
+settings = get_settings()
+logger = get_logger("chainlens.api")
+
+
+def validate_settings() -> None:
+    """生产环境启动前的安全校验：不安全配置直接拒绝启动。"""
+    if settings.environment != "prod":
+        if settings.jwt_secret.startswith("dev-only") or len(settings.jwt_secret) < 32:
+            logger.warning("当前使用的是开发用 JWT_SECRET，生产部署前必须替换")
+        return
+
+    problems: list[str] = []
+    if settings.jwt_secret.startswith("dev-only") or len(settings.jwt_secret) < 32:
+        problems.append("JWT_SECRET 仍为开发值或长度不足 32")
+    if settings.admin_password == "admin12345":
+        problems.append("ADMIN_PASSWORD 仍为默认值")
+    if settings.allow_registration:
+        problems.append("生产环境应关闭 ALLOW_REGISTRATION 或改为邀请制")
+    if problems:
+        raise RuntimeError("不安全的配置，拒绝启动：" + "；".join(problems))
+    if settings.cors_origins.strip() == "*":
+        logger.warning("生产环境 CORS 仍为 *，建议显式配置允许的来源")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure_logging(settings.log_level)
+    validate_settings()
     try:
         result = bootstrap()
         rbac = bootstrap_rbac()
         app.state.bootstrap = {**result, "rbac": rbac}
     except Exception as exc:  # pragma: no cover - 外部依赖不可用时不阻塞启动
         app.state.bootstrap = {"error": str(exc)}
+        logger.error("启动初始化失败，服务以降级模式运行", extra={"extra_fields": {"error": str(exc)}})
+    logger.info(
+        "service started",
+        extra={
+            "extra_fields": {
+                "version": app.version,
+                "environment": settings.environment,
+                "graph_backend": settings.graph_backend,
+                "vector_backend": settings.vector_backend,
+            }
+        },
+    )
     yield
+    logger.info("service stopped")
 
 
 app = FastAPI(
     title="ChainLens API",
-    description="Ontology 驱动的产业链多 Agent 情报分析平台（含 RBAC 权限体系）",
-    version="0.2.0",
+    description="Ontology 驱动的产业链多 Agent 情报分析平台（RBAC + 可观测性 + 限流）",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
+
+class ObservabilityMiddleware(BaseHTTPMiddleware):
+    """请求 ID、访问日志、指标与安全响应头。"""
+
+    async def dispatch(self, request: Request, call_next):
+        request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+        token = request_id_var.set(request_id)
+        started = time.perf_counter()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+        except Exception:
+            duration = time.perf_counter() - started
+            route = request.scope.get("route")
+            path = getattr(route, "path", request.url.path)
+            METRICS.inc(
+                "chainlens_http_requests_total",
+                {"method": request.method, "route": path, "status": "500"},
+            )
+            METRICS.observe(
+                "chainlens_http_request_duration_seconds",
+                duration,
+                {"method": request.method, "route": path},
+            )
+            logger.exception(
+                "unhandled error",
+                extra={"extra_fields": {"method": request.method, "path": request.url.path}},
+            )
+            request_id_var.reset(token)
+            raise
+
+        duration = time.perf_counter() - started
+        route = request.scope.get("route")
+        path = getattr(route, "path", request.url.path)
+        METRICS.inc(
+            "chainlens_http_requests_total",
+            {"method": request.method, "route": path, "status": str(status_code)},
+        )
+        METRICS.observe(
+            "chainlens_http_request_duration_seconds",
+            duration,
+            {"method": request.method, "route": path},
+        )
+        response.headers["X-Request-ID"] = request_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if settings.environment == "prod":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+        logger.info(
+            "http_request",
+            extra={
+                "extra_fields": {
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": status_code,
+                    "duration_ms": round(duration * 1000, 2),
+                }
+            },
+        )
+        request_id_var.reset(token)
+        return response
+
+
+app.add_middleware(ObservabilityMiddleware)
+_cors_origins = [item.strip() for item in settings.cors_origins.split(",") if item.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    # 通配符来源与 credentials 不能同时开启，浏览器会拒绝
+    allow_credentials=_cors_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
 
 app.include_router(auth_router)
@@ -72,19 +202,111 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else ""
 
 
-@app.get("/health")
-def health() -> dict:
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "request_id": current_request_id()},
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"detail": exc.errors(), "request_id": current_request_id()},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("unhandled exception", extra={"extra_fields": {"path": request.url.path}})
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "服务器内部错误", "request_id": current_request_id()},
+    )
+
+
+@app.get("/healthz", tags=["ops"])
+def healthz() -> dict[str, Any]:
+    """存活探针：只反映进程是否可用。"""
+    return {"status": "ok", "version": app.version, "request_id": current_request_id()}
+
+
+@app.get("/readyz", tags=["ops"])
+def readyz() -> JSONResponse:
+    """就绪探针：检查关键依赖，数据库不可用则返回 503。"""
+    checks: dict[str, Any] = {}
+
+    def run(name: str, func, critical: bool) -> None:
+        started = time.perf_counter()
+        try:
+            detail = func()
+            checks[name] = {
+                "ok": True,
+                "critical": critical,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                "detail": detail,
+            }
+        except Exception as exc:  # noqa: BLE001
+            checks[name] = {
+                "ok": False,
+                "critical": critical,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                "error": str(exc),
+            }
+
+    from sqlalchemy import text
+
+    def ping_database() -> str:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return "ok"
+
+    run("database", ping_database, critical=True)
+    run("graph", lambda: get_graph_store().stats()["nodes"], critical=False)
+    run("vector", lambda: get_vector_store().count(), critical=False)
+    run("cache", lambda: get_cache().backend, critical=False)
+
+    ready = all(item["ok"] for item in checks.values() if item["critical"])
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={"status": "ready" if ready else "degraded", "checks": checks},
+    )
+
+
+@app.get("/health", tags=["ops"])
+def health() -> dict[str, Any]:
+    def safe(func, fallback):
+        try:
+            return func()
+        except Exception as exc:  # noqa: BLE001
+            return {**fallback, "error": str(exc)}
+
     return {
         "status": "ok",
+        "version": app.version,
+        "environment": settings.environment,
         "auth": "enabled",
         "bootstrap": getattr(app.state, "bootstrap", None),
-        "graph": get_graph_store().stats(),
-        "vector": {
-            "backend": get_vector_store().backend,
-            "count": get_vector_store().count(),
-        },
-        "cache": get_cache().backend,
+        "graph": safe(lambda: get_graph_store().stats(), {"backend": settings.graph_backend}),
+        "vector": safe(
+            lambda: {
+                "backend": get_vector_store().backend,
+                "count": get_vector_store().count(),
+            },
+            {"backend": settings.vector_backend},
+        ),
+        "cache": safe(lambda: get_cache().backend, "unknown"),
     }
+
+
+@app.get("/metrics", tags=["ops"], response_class=PlainTextResponse)
+def metrics() -> PlainTextResponse:
+    if not settings.metrics_enabled:
+        return PlainTextResponse("metrics disabled\n", status_code=404)
+    return PlainTextResponse(METRICS.render(), media_type="text/plain; version=0.0.4")
 
 
 @app.get("/api/entities")
@@ -102,7 +324,7 @@ def graph(
     _: User = Depends(require_permissions("graph:read")),
 ) -> dict:
     name_list = [name.strip() for name in names.split(",") if name.strip()]
-    return get_graph_store().search(name_list, hops=hops)
+    return get_graph_store().search(name_list, hops=max(1, min(hops, 3)))
 
 
 @app.post("/api/ingest")
@@ -110,6 +332,7 @@ def ingest(
     payload: IngestRequest,
     request: Request,
     user: User = Depends(require_permissions("ingest:write")),
+    _: None = Depends(user_rate_limit("ingest", 10, 60)),
 ) -> dict:
     result = ingest_text(
         payload.text,
@@ -133,6 +356,7 @@ def ask_sync(
     payload: AskRequest,
     request: Request,
     user: User = Depends(require_permissions("chat:ask")),
+    _: None = Depends(user_rate_limit("ask", settings.rate_limit_ask_per_minute, 60)),
 ) -> dict:
     started = time.perf_counter()
     cache = get_cache()
@@ -147,7 +371,14 @@ def ask_sync(
     if query_vector is not None:
         cached = cache.get(query_vector)
         if cached:
-            log_audit(user.id, user.username, "chat.ask", "question", f"cache_hit:{payload.question[:120]}", _client_ip(request))
+            log_audit(
+                user.id,
+                user.username,
+                "chat.ask",
+                "question",
+                f"cache_hit:{payload.question[:120]}",
+                _client_ip(request),
+            )
             return {
                 "thread_id": payload.thread_id,
                 "answer": cached,
@@ -173,6 +404,7 @@ def ask_sync(
         "seed_entities": result.get("seed_entities", []),
         "plan": result.get("plan", []),
         "critique": result.get("critique", ""),
+        "degraded": result.get("degraded", []),
         "latency_ms": int((time.perf_counter() - started) * 1000),
     }
 
@@ -182,14 +414,17 @@ async def ask(
     payload: AskRequest,
     request: Request,
     user: User = Depends(require_permissions("chat:ask")),
+    _: None = Depends(user_rate_limit("ask", settings.rate_limit_ask_per_minute, 60)),
 ) -> StreamingResponse:
     agent = get_agent()
     config = {"configurable": {"thread_id": payload.thread_id}}
     user_id, username, ip = user.id, user.username, _client_ip(request)
+    request_id = current_request_id()
 
     async def event_stream():
         started = time.perf_counter()
-        yield f"event: start\ndata: {json.dumps({'thread_id': payload.thread_id}, ensure_ascii=False)}\n\n"
+        start_payload = {"thread_id": payload.thread_id, "request_id": request_id}
+        yield f"event: start\ndata: {json.dumps(start_payload, ensure_ascii=False)}\n\n"
         try:
             async for chunk in agent.astream(
                 {"question": payload.question},
@@ -203,6 +438,7 @@ async def ask(
             log_audit(user_id, username, "chat.ask_stream", "question", payload.question[:120], ip)
             yield f"event: done\ndata: {json.dumps({'latency_ms': elapsed}, ensure_ascii=False)}\n\n"
         except Exception as exc:  # pragma: no cover - 运行时保护
+            logger.exception("SSE 问答失败", extra={"extra_fields": {"thread_id": payload.thread_id}})
             yield f"event: error\ndata: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(

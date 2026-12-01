@@ -26,21 +26,17 @@ class VectorStore(ABC):
         texts: list[str],
         embeddings: list[list[float]],
         metadatas: list[dict[str, Any]],
-    ) -> int:
-        ...
+    ) -> int: ...
 
     @abstractmethod
-    def search(self, query_embedding: list[float], top_k: int = 6) -> list[dict[str, Any]]:
-        ...
+    def search(self, query_embedding: list[float], top_k: int = 6) -> list[dict[str, Any]]: ...
 
     @abstractmethod
-    def count(self) -> int:
-        ...
+    def count(self) -> int: ...
 
     @property
     @abstractmethod
-    def backend(self) -> str:
-        ...
+    def backend(self) -> str: ...
 
 
 def _clean_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -229,7 +225,7 @@ class MemoryVectorStore(VectorStore):
 
     def search(self, query_embedding, top_k=6) -> list[dict[str, Any]]:
         def cosine(vector: list[float]) -> float:
-            dot = sum(a * b for a, b in zip(vector, query_embedding))
+            dot = sum(a * b for a, b in zip(vector, query_embedding, strict=False))
             norm_a = math.sqrt(sum(a * a for a in vector))
             norm_b = math.sqrt(sum(b * b for b in query_embedding))
             return dot / (norm_a * norm_b) if norm_a and norm_b else 0.0

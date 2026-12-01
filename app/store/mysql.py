@@ -5,10 +5,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
 
 from sqlalchemy import (
     BigInteger,
@@ -120,6 +120,9 @@ def init_db() -> None:
     # 确保 RBAC 模型注册到同一个 Base.metadata
     from ..auth import models as _auth_models  # noqa: F401
 
+    # 生产环境由 Alembic 管理 schema，避免 create_all 与迁移脚本产生漂移
+    if get_settings().environment == "prod":
+        return
     Base.metadata.create_all(engine)
 
 
@@ -152,9 +155,7 @@ def save_document(external_id: str, title: str, source: str, uri: str, content_h
         )
         session.add(document)
         session.flush()
-        session.add_all(
-            [Chunk(doc_id=document.id, ord=index, text=text) for index, text in enumerate(chunks)]
-        )
+        session.add_all([Chunk(doc_id=document.id, ord=index, text=text) for index, text in enumerate(chunks)])
 
 
 def save_agent_run(thread_id: str, question: str, answer: str, latency_ms: int) -> None:

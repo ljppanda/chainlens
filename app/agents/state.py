@@ -8,6 +8,8 @@ from typing import Annotated, Any, TypedDict
 
 class AgentState(TypedDict, total=False):
     question: str
+    retrieval_mode: str  # hybrid | vector_only | graph_only，用于消融实验
+    use_critic: bool
     plan: list[str]
     seed_entities: list[str]
     graph_evidence: Annotated[list[dict[str, Any]], operator.add]
@@ -18,3 +20,4 @@ class AgentState(TypedDict, total=False):
     needs_revision: bool
     rounds: int
     final_report: str
+    degraded: Annotated[list[str], operator.add]

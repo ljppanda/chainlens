@@ -18,7 +18,7 @@ _MAX_ITEMS = 500
 def _cosine(left: list[float], right: list[float]) -> float:
     if len(left) != len(right):
         return 0.0
-    dot = sum(a * b for a, b in zip(left, right))
+    dot = sum(a * b for a, b in zip(left, right, strict=False))
     norm_left = math.sqrt(sum(a * a for a in left))
     norm_right = math.sqrt(sum(b * b for b in right))
     if norm_left == 0 or norm_right == 0:
@@ -46,10 +46,7 @@ class SemanticCache:
             return self._memory
         try:
             raw_items = self._redis.lrange(_KEY, 0, -1)
-            return [
-                (item["vector"], item["answer"])
-                for item in (json.loads(raw) for raw in raw_items)
-            ]
+            return [(item["vector"], item["answer"]) for item in (json.loads(raw) for raw in raw_items)]
         except Exception:
             return []
 

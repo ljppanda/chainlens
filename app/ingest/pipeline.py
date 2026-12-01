@@ -47,9 +47,7 @@ def extract(text: str, ontology: Ontology) -> dict:
     return llm.chat_json(EXTRACTION_SYSTEM, user)
 
 
-def validate_extraction(
-    data: dict, ontology: Ontology
-) -> tuple[list[dict], list[dict], dict[str, int]]:
+def validate_extraction(data: dict, ontology: Ontology) -> tuple[list[dict], list[dict], dict[str, int]]:
     """过滤本体不允许的实体与关系，并统计丢弃原因。"""
     stats = {"entities_dropped": 0, "relations_dropped": 0, "unsupported_evidence": 0}
 
@@ -125,7 +123,7 @@ def ingest_text(text: str, source: str = "manual", title: str = "", uri: str = "
     ontology = get_ontology()
     llm = get_llm()
 
-    doc_id = hashlib.sha1(f"{source}:{text}".encode("utf-8")).hexdigest()[:16]
+    doc_id = hashlib.sha1(f"{source}:{text}".encode()).hexdigest()[:16]
 
     raw = extract(text, ontology)
     entities, relations, stats = validate_extraction(raw, ontology)

@@ -21,20 +21,16 @@ _REL_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 class GraphStore(ABC):
     @abstractmethod
-    def upsert(self, entities: list[dict], relations: list[dict]) -> dict[str, int]:
-        ...
+    def upsert(self, entities: list[dict], relations: list[dict]) -> dict[str, int]: ...
 
     @abstractmethod
-    def find_entities(self, text: str, limit: int = 8) -> list[str]:
-        ...
+    def find_entities(self, text: str, limit: int = 8) -> list[str]: ...
 
     @abstractmethod
-    def search(self, names: list[str], hops: int = 2, limit: int = 80) -> dict[str, Any]:
-        ...
+    def search(self, names: list[str], hops: int = 2, limit: int = 80) -> dict[str, Any]: ...
 
     @abstractmethod
-    def stats(self) -> dict[str, Any]:
-        ...
+    def stats(self) -> dict[str, Any]: ...
 
 
 class NetworkXGraphStore(GraphStore):
@@ -62,8 +58,8 @@ class NetworkXGraphStore(GraphStore):
         for entity in entities:
             name = entity["name"]
             if self.graph.has_node(name):
-                self.graph.nodes[name]["description"] = (
-                    entity.get("description") or self.graph.nodes[name].get("description", "")
+                self.graph.nodes[name]["description"] = entity.get("description") or self.graph.nodes[name].get(
+                    "description", ""
                 )
                 continue
             self.graph.add_node(
@@ -285,9 +281,7 @@ class Neo4jGraphStore(GraphStore):
         with self.driver.session() as session:
             nodes = session.run("MATCH (n:Entity) RETURN count(n) AS c").single()["c"]
             edges = session.run("MATCH (:Entity)-[r]->(:Entity) RETURN count(r) AS c").single()["c"]
-            type_rows = session.run(
-                "MATCH (n:Entity) RETURN n.type AS type, count(*) AS c"
-            )
+            type_rows = session.run("MATCH (n:Entity) RETURN n.type AS type, count(*) AS c")
             types = {(row["type"] or "Unknown"): row["c"] for row in type_rows}
         return {"backend": "neo4j", "nodes": nodes, "edges": edges, "types": types}
 

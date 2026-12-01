@@ -4,14 +4,27 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from functools import lru_cache
 from typing import Any
 
 from openai import OpenAI
 
 from .config import get_settings
+from .metrics import METRICS
 
 _JSON_BLOCK = re.compile(r"\{.*\}", re.S)
+
+
+def _record(kind: str, model: str, started: float, tokens: int = 0, status: str = "ok") -> None:
+    METRICS.inc("chainlens_llm_requests_total", {"kind": kind, "model": model, "status": status})
+    METRICS.observe(
+        "chainlens_llm_request_duration_seconds",
+        time.perf_counter() - started,
+        {"kind": kind, "model": model},
+    )
+    if tokens:
+        METRICS.inc("chainlens_llm_tokens_total", {"kind": kind, "model": model}, tokens)
 
 
 def extract_json(text: str) -> dict[str, Any]:
@@ -36,11 +49,13 @@ class LLMClient:
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key or "not-configured",
             timeout=120,
+            max_retries=2,
         )
         self._embed = OpenAI(
             base_url=settings.embedding_base_url,
             api_key=settings.embedding_api_key or settings.llm_api_key or "not-configured",
             timeout=120,
+            max_retries=2,
         )
 
     def chat(
@@ -61,12 +76,19 @@ class LLMClient:
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+        started = time.perf_counter()
         try:
-            response = self._chat.chat.completions.create(**kwargs)
+            try:
+                response = self._chat.chat.completions.create(**kwargs)
+            except Exception:
+                # 部分 OpenAI 兼容服务不支持 response_format，降级为纯提示词约束
+                kwargs.pop("response_format", None)
+                response = self._chat.chat.completions.create(**kwargs)
         except Exception:
-            # 部分 OpenAI 兼容服务不支持 response_format，降级为纯提示词约束
-            kwargs.pop("response_format", None)
-            response = self._chat.chat.completions.create(**kwargs)
+            _record("chat", self.model, started, status="error")
+            raise
+        usage = getattr(response, "usage", None)
+        _record("chat", self.model, started, int(getattr(usage, "total_tokens", 0) or 0))
         return (response.choices[0].message.content or "").strip()
 
     def chat_json(self, system: str, user: str) -> dict[str, Any]:
@@ -79,7 +101,19 @@ class LLMClient:
         batch_size = 10
         for start in range(0, len(texts), batch_size):
             batch = texts[start : start + batch_size]
-            response = self._embed.embeddings.create(model=self.embedding_model, input=batch)
+            started = time.perf_counter()
+            try:
+                response = self._embed.embeddings.create(model=self.embedding_model, input=batch)
+            except Exception:
+                _record("embedding", self.embedding_model, started, status="error")
+                raise
+            usage = getattr(response, "usage", None)
+            _record(
+                "embedding",
+                self.embedding_model,
+                started,
+                int(getattr(usage, "total_tokens", 0) or 0),
+            )
             vectors.extend(item.embedding for item in response.data)
         return vectors
 

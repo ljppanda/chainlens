@@ -49,7 +49,7 @@ class Ontology:
     # ---------- 构建 ----------
 
     @classmethod
-    def load(cls, path: str | Path) -> "Ontology":
+    def load(cls, path: str | Path) -> Ontology:
         graph = Graph()
         graph.parse(str(path), format="turtle")
         ontology = cls()
@@ -144,9 +144,7 @@ class Ontology:
         return sorted(self.relation_types)
 
     def prompt_summary(self) -> str:
-        entities = "\n".join(
-            f"- {t.name}（{t.label}）：{t.comment}" for t in self.entity_types.values()
-        )
+        entities = "\n".join(f"- {t.name}（{t.label}）：{t.comment}" for t in self.entity_types.values())
         relations = "\n".join(
             f"- {r.name}（{r.label}）：{r.domain or ('*',)} -> {r.range or ('*',)}；{r.comment}"
             for r in self.relation_types.values()

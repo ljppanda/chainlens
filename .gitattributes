@@ -1,0 +1,25 @@
+# 统一行尾，避免 Windows / macOS / Linux 协作时的无意义 diff
+* text=auto
+
+*.py        text eol=lf
+*.md        text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.toml      text eol=lf
+*.json      text eol=lf
+*.ttl       text eol=lf
+*.ini       text eol=lf
+*.cfg       text eol=lf
+*.txt       text eol=lf
+*.lock      text eol=lf
+*.sh        text eol=lf
+*.ps1       text eol=crlf
+Dockerfile  text eol=lf
+Makefile    text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Iterator
+from collections.abc import Iterator
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
@@ -36,7 +36,7 @@ def get_current_user(
         payload = decode_token(token, "access")
         user_id = int(payload["sub"])
     except (ValueError, KeyError, TypeError):
-        raise credentials_error
+        raise credentials_error from None
 
     user = db.get(User, user_id)
     if user is None or not user.is_active:

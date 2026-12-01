@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -19,6 +20,28 @@ from ..config import get_settings
 
 PBKDF2_ALGORITHM = "pbkdf2_sha256"
 PBKDF2_ITERATIONS = 600_000
+
+_WEAK_PASSWORDS = {
+    "12345678",
+    "123456789",
+    "password",
+    "password1",
+    "admin123",
+    "admin12345",
+    "qwerty123",
+}
+
+
+def validate_password_strength(password: str, min_length: int = 8) -> None:
+    """企业密码策略：长度 + 字母数字混合 + 弱口令黑名单。"""
+    if len(password) < min_length:
+        raise ValueError(f"密码长度至少 {min_length} 位")
+    if len(password) > 128:
+        raise ValueError("密码长度不能超过 128 位")
+    if password.lower() in _WEAK_PASSWORDS:
+        raise ValueError("密码过于常见，请更换")
+    if not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+        raise ValueError("密码需同时包含字母和数字")
 
 
 def hash_password(password: str) -> str:

@@ -9,12 +9,14 @@ from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, Field
 
 from ..config import get_settings
+from ..ratelimit import ip_rate_limit
 from .deps import get_current_user, require_permissions
 from .models import User
 from .security import decode_token
 from .service import (
     assign_roles,
     authenticate,
+    change_password,
     create_role,
     get_user_dict,
     issue_tokens,
@@ -30,6 +32,8 @@ from .service import (
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 admin_router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+settings = get_settings()
 
 
 class RegisterRequest(BaseModel):
@@ -73,6 +77,11 @@ class RoleCreateRequest(BaseModel):
     permissions: list[str] = Field(default_factory=list)
 
 
+class PasswordChangeRequest(BaseModel):
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class RoleOut(BaseModel):
     id: int
     name: str
@@ -100,7 +109,12 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else ""
 
 
-@router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=UserOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(ip_rate_limit("register", settings.rate_limit_register_per_hour, 3600))],
+)
 def register(payload: RegisterRequest, request: Request) -> UserOut:
     if not get_settings().allow_registration:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="注册已关闭")
@@ -112,7 +126,11 @@ def register(payload: RegisterRequest, request: Request) -> UserOut:
     return UserOut(**data)
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(ip_rate_limit("login", settings.rate_limit_login_per_minute, 60))],
+)
 def login(request: Request, form: OAuth2PasswordRequestForm = Depends()) -> TokenResponse:
     data = authenticate(form.username, form.password)
     if data is None:
@@ -145,6 +163,20 @@ def refresh(payload: RefreshRequest) -> TokenResponse:
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)) -> UserOut:
     return UserOut(**user_to_dict(user))
+
+
+@router.post("/password", response_model=UserOut)
+def change_own_password(
+    payload: PasswordChangeRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+) -> UserOut:
+    try:
+        data = change_password(user.id, payload.old_password, payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    log_audit(user.id, user.username, "auth.change_password", "user", "", _client_ip(request))
+    return UserOut(**data)
 
 
 @admin_router.get("/users", response_model=list[UserOut])

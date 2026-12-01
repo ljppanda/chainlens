@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -15,6 +14,7 @@ from .security import (
     create_access_token,
     create_refresh_token,
     hash_password,
+    validate_password_strength,
     verify_password,
 )
 
@@ -114,6 +114,7 @@ def bootstrap_rbac() -> dict[str, Any]:
 
 
 def register_user(username: str, password: str, email: str = "") -> dict[str, Any]:
+    validate_password_strength(password, get_settings().password_min_length)
     with session_scope() as db:
         if db.scalar(select(User).where(User.username == username)) is not None:
             raise ValueError("用户名已存在")
@@ -183,6 +184,19 @@ def set_user_active(user_id: int, is_active: bool) -> dict[str, Any]:
         if user is None:
             raise ValueError("用户不存在")
         user.is_active = is_active
+        db.flush()
+        return user_to_dict(user)
+
+
+def change_password(user_id: int, old_password: str, new_password: str) -> dict[str, Any]:
+    with session_scope() as db:
+        user = db.get(User, user_id)
+        if user is None or not verify_password(old_password, user.hashed_password):
+            raise ValueError("原密码错误")
+        validate_password_strength(new_password, get_settings().password_min_length)
+        if verify_password(new_password, user.hashed_password):
+            raise ValueError("新密码不能与原密码相同")
+        user.hashed_password = hash_password(new_password)
         db.flush()
         return user_to_dict(user)
 

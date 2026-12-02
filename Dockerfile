@@ -38,7 +38,6 @@ COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
 COPY industries ./industries
-COPY data ./data
 COPY scripts ./scripts
 
 RUN chown -R app:app /app && mkdir -p /app/.data && chown app:app /app/.data

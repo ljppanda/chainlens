@@ -62,16 +62,38 @@ class Chunk(Base):
 
 
 class AgentRun(Base):
+    """一次问答的完整运行记录：成本、耗时、反馈。
+
+    这张表同时承担三个职责：
+    - 会话历史：按用户查询，前端可直接回放答案；
+    - 成本账本：token / 成本 / 缓存命中，用于用量看板；
+    - 质量闭环：用户反馈（-1 / 0 / 1）可作为后续评测与重排的样本。
+    """
+
     __tablename__ = "agent_runs"
 
     id: Mapped[int] = mapped_column(_PK, primary_key=True, autoincrement=True)
     thread_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    request_id: Mapped[str] = mapped_column(String(64), default="")
+    user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
+    username: Mapped[str] = mapped_column(String(64), default="")
+    industry: Mapped[str] = mapped_column(String(64), default="")
     question: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text, default="")
+    retrieval_mode: Mapped[str] = mapped_column(String(32), default="hybrid")
+    status: Mapped[str] = mapped_column(String(32), default="ok", index=True)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    rounds: Mapped[int] = mapped_column(Integer, default=0)
+    citations: Mapped[int] = mapped_column(Integer, default=0)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
     tokens: Mapped[int] = mapped_column(Integer, default=0)
     cost: Mapped[float] = mapped_column(Float, default=0.0)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    cached: Mapped[bool] = mapped_column(Boolean, default=False)
+    feedback: Mapped[int] = mapped_column(Integer, default=0)  # 1 有用 / -1 无用 / 0 未评价
+    feedback_note: Mapped[str] = mapped_column(String(1000), default="")
+    error: Mapped[str] = mapped_column(String(1000), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
 class EvalCase(Base):
@@ -166,15 +188,3 @@ def save_document(
         session.add(document)
         session.flush()
         session.add_all([Chunk(doc_id=document.id, ord=index, text=text) for index, text in enumerate(chunks)])
-
-
-def save_agent_run(thread_id: str, question: str, answer: str, latency_ms: int) -> None:
-    with session_scope() as session:
-        session.add(
-            AgentRun(
-                thread_id=thread_id,
-                question=question,
-                answer=answer,
-                latency_ms=latency_ms,
-            )
-        )

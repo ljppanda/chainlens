@@ -14,26 +14,28 @@ import json
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from ..agents.graph import get_agent
-from ..auth.deps import require_permissions
+from ..agents.graph import extract_citations, get_agent
+from ..auth.deps import get_current_user, require_permissions
 from ..auth.models import User
 from ..auth.router import admin_router
 from ..auth.router import router as auth_router
-from ..auth.service import bootstrap_rbac, log_audit
+from ..auth.service import bootstrap_rbac, log_audit, user_to_dict
 from ..config import get_settings
 from ..industry import get_industry_pack
 from ..ingest.pipeline import bootstrap, ingest_text
-from ..llm import get_llm
+from ..llm import get_llm, usage_scope
 from ..metrics import METRICS
 from ..observability import (
     configure_logging,
@@ -46,7 +48,9 @@ from ..retrieval.hybrid import link_entities
 from ..store.cache import get_cache
 from ..store.graph import get_graph_store
 from ..store.mysql import engine
+from ..store.runs import save_run
 from ..store.vector import get_vector_store
+from .runs import router as runs_router
 
 settings = get_settings()
 logger = get_logger("chainlens.api")
@@ -101,7 +105,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ChainLens API",
     description="Ontology 驱动的产业链多 Agent 情报分析平台（RBAC + 可观测性 + 限流）",
-    version="0.3.0",
+    version="0.4.0",
     lifespan=lifespan,
 )
 
@@ -185,11 +189,32 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(runs_router)
+
+# 内置 Web 控制台：静态资源与单页入口，无需额外前端构建
+WEB_DIR = Path(__file__).resolve().parents[2] / "web"
+if WEB_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    def console() -> FileResponse:
+        return FileResponse(WEB_DIR / "index.html")
+
+
+def _persist_run(**fields: Any) -> int | None:
+    """运行记录写入失败不应影响问答主流程。"""
+    try:
+        return save_run(**fields)
+    except Exception:  # noqa: BLE001
+        logger.exception("运行记录写入失败")
+        return None
 
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=2)
     thread_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    retrieval_mode: Literal["hybrid", "vector_only", "graph_only"] = "hybrid"
+    use_critic: bool = True
 
 
 class IngestRequest(BaseModel):
@@ -321,6 +346,21 @@ def metrics() -> PlainTextResponse:
     return PlainTextResponse(METRICS.render(), media_type="text/plain; version=0.0.4")
 
 
+@app.get("/api/meta")
+def meta(user: User = Depends(get_current_user)) -> dict:
+    """控制台启动信息：当前行业、模型与后端，避免前端硬编码。"""
+    pack = get_industry_pack()
+    return {
+        "version": app.version,
+        "industry": {"name": pack.name, "label": pack.label},
+        "model": settings.llm_model,
+        "embedding_model": settings.embedding_model,
+        "backends": {"graph": settings.graph_backend, "vector": settings.vector_backend},
+        "allow_registration": settings.allow_registration,
+        "user": user_to_dict(user),
+    }
+
+
 @app.get("/api/entities")
 def entities(
     q: str,
@@ -373,53 +413,117 @@ def ask_sync(
     started = time.perf_counter()
     cache = get_cache()
     llm = get_llm()
-
-    query_vector: list[float] | None = None
-    try:
-        query_vector = llm.embed_one(payload.question)
-    except Exception:
-        query_vector = None
-
-    if query_vector is not None:
-        cached = cache.get(query_vector)
-        if cached:
-            log_audit(
-                user.id,
-                user.username,
-                "chat.ask",
-                "question",
-                f"cache_hit:{payload.question[:120]}",
-                _client_ip(request),
-            )
-            return {
-                "thread_id": payload.thread_id,
-                "answer": cached,
-                "cached": True,
-                "latency_ms": int((time.perf_counter() - started) * 1000),
-            }
-
-    result = get_agent().invoke(
-        {"question": payload.question},
-        config={"configurable": {"thread_id": payload.thread_id}},
-    )
-    answer = result.get("final_report", "")
-
-    if query_vector is not None and answer:
-        cache.set(query_vector, answer)
-
-    log_audit(user.id, user.username, "chat.ask", "question", payload.question[:120], _client_ip(request))
-    return {
-        "thread_id": payload.thread_id,
+    thread_id = payload.thread_id
+    common = {
+        "thread_id": thread_id,
+        "request_id": current_request_id(),
+        "user_id": user.id,
+        "username": user.username,
         "industry": get_industry_pack().name,
-        "answer": answer,
-        "cached": False,
-        "rounds": result.get("rounds", 0),
-        "seed_entities": result.get("seed_entities", []),
-        "plan": result.get("plan", []),
-        "critique": result.get("critique", ""),
-        "degraded": result.get("degraded", []),
-        "latency_ms": int((time.perf_counter() - started) * 1000),
+        "question": payload.question,
     }
+
+    with usage_scope() as usage:
+        query_vector: list[float] | None = None
+        try:
+            query_vector = llm.embed_one(payload.question)
+        except Exception:
+            query_vector = None
+
+        if query_vector is not None:
+            cached = cache.get(query_vector)
+            if cached:
+                elapsed = int((time.perf_counter() - started) * 1000)
+                run_id = _persist_run(
+                    **common,
+                    answer=cached,
+                    retrieval_mode=payload.retrieval_mode,
+                    status="ok",
+                    latency_ms=elapsed,
+                    tokens=usage.total_tokens,
+                    prompt_tokens=usage.prompt_tokens,
+                    completion_tokens=usage.completion_tokens,
+                    cost=usage.cost,
+                    cached=True,
+                )
+                log_audit(
+                    user.id,
+                    user.username,
+                    "chat.ask",
+                    "question",
+                    f"cache_hit:{payload.question[:120]}",
+                    _client_ip(request),
+                )
+                return {
+                    "thread_id": thread_id,
+                    "run_id": run_id,
+                    "answer": cached,
+                    "cached": True,
+                    "latency_ms": elapsed,
+                    "tokens": usage.total_tokens,
+                    "cost": round(usage.cost, 6),
+                }
+
+        try:
+            result = get_agent().invoke(
+                {
+                    "question": payload.question,
+                    "retrieval_mode": payload.retrieval_mode,
+                    "use_critic": payload.use_critic,
+                },
+                config={"configurable": {"thread_id": thread_id}},
+            )
+        except Exception as exc:
+            _persist_run(
+                **common,
+                answer="",
+                status="error",
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                tokens=usage.total_tokens,
+                prompt_tokens=usage.prompt_tokens,
+                completion_tokens=usage.completion_tokens,
+                cost=usage.cost,
+                error=str(exc)[:1000],
+            )
+            raise
+
+        answer = result.get("final_report", "")
+        if query_vector is not None and answer:
+            cache.set(query_vector, answer)
+
+        elapsed = int((time.perf_counter() - started) * 1000)
+        run_id = _persist_run(
+            **common,
+            answer=answer,
+            retrieval_mode=payload.retrieval_mode,
+            status="ok",
+            latency_ms=elapsed,
+            rounds=result.get("rounds", 0),
+            citations=len(extract_citations(answer)),
+            tokens=usage.total_tokens,
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            cost=usage.cost,
+            cached=False,
+        )
+
+        log_audit(user.id, user.username, "chat.ask", "question", payload.question[:120], _client_ip(request))
+        return {
+            "thread_id": thread_id,
+            "run_id": run_id,
+            "industry": get_industry_pack().name,
+            "answer": answer,
+            "cached": False,
+            "rounds": result.get("rounds", 0),
+            "citations": len(extract_citations(answer)),
+            "seed_entities": result.get("seed_entities", []),
+            "plan": result.get("plan", []),
+            "critique": result.get("critique", ""),
+            "degraded": result.get("degraded", []),
+            "latency_ms": elapsed,
+            "tokens": usage.total_tokens,
+            "cost": round(usage.cost, 6),
+        }
 
 
 @app.post("/api/ask")
@@ -433,26 +537,78 @@ async def ask(
     config = {"configurable": {"thread_id": payload.thread_id}}
     user_id, username, ip = user.id, user.username, _client_ip(request)
     request_id = current_request_id()
+    common = {
+        "thread_id": payload.thread_id,
+        "request_id": request_id,
+        "user_id": user_id,
+        "username": username,
+        "industry": get_industry_pack().name,
+        "question": payload.question,
+    }
 
     async def event_stream():
         started = time.perf_counter()
         start_payload = {"thread_id": payload.thread_id, "request_id": request_id}
         yield f"event: start\ndata: {json.dumps(start_payload, ensure_ascii=False)}\n\n"
-        try:
-            async for chunk in agent.astream(
-                {"question": payload.question},
-                config=config,
-                stream_mode="updates",
-            ):
-                for node, update in chunk.items():
-                    body = {"node": node, "update": update}
-                    yield f"event: {node}\ndata: {json.dumps(body, ensure_ascii=False, default=str)}\n\n"
-            elapsed = int((time.perf_counter() - started) * 1000)
-            log_audit(user_id, username, "chat.ask_stream", "question", payload.question[:120], ip)
-            yield f"event: done\ndata: {json.dumps({'latency_ms': elapsed}, ensure_ascii=False)}\n\n"
-        except Exception as exc:  # pragma: no cover - 运行时保护
-            logger.exception("SSE 问答失败", extra={"extra_fields": {"thread_id": payload.thread_id}})
-            yield f"event: error\ndata: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+        with usage_scope() as usage:
+            try:
+                async for chunk in agent.astream(
+                    {
+                        "question": payload.question,
+                        "retrieval_mode": payload.retrieval_mode,
+                        "use_critic": payload.use_critic,
+                    },
+                    config=config,
+                    stream_mode="updates",
+                ):
+                    for node, update in chunk.items():
+                        body = {"node": node, "update": update}
+                        yield f"event: {node}\ndata: {json.dumps(body, ensure_ascii=False, default=str)}\n\n"
+                elapsed = int((time.perf_counter() - started) * 1000)
+                state = agent.get_state(config)
+                values = state.values if state else {}
+                answer = values.get("final_report", "")
+                run_id = _persist_run(
+                    **common,
+                    answer=answer,
+                    retrieval_mode=values.get("retrieval_mode", "hybrid"),
+                    status="ok",
+                    latency_ms=elapsed,
+                    rounds=values.get("rounds", 0),
+                    citations=len(extract_citations(answer)),
+                    tokens=usage.total_tokens,
+                    prompt_tokens=usage.prompt_tokens,
+                    completion_tokens=usage.completion_tokens,
+                    cost=usage.cost,
+                )
+                log_audit(user_id, username, "chat.ask_stream", "question", payload.question[:120], ip)
+                done_payload = {
+                    "latency_ms": elapsed,
+                    "run_id": run_id,
+                    "rounds": values.get("rounds", 0),
+                    "citations": len(extract_citations(answer)),
+                    "tokens": usage.total_tokens,
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                    "cost": round(usage.cost, 6),
+                    "cached": False,
+                }
+                yield f"event: done\ndata: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
+            except Exception as exc:  # pragma: no cover - 运行时保护
+                elapsed = int((time.perf_counter() - started) * 1000)
+                _persist_run(
+                    **common,
+                    answer="",
+                    status="error",
+                    latency_ms=elapsed,
+                    tokens=usage.total_tokens,
+                    prompt_tokens=usage.prompt_tokens,
+                    completion_tokens=usage.completion_tokens,
+                    cost=usage.cost,
+                    error=str(exc)[:1000],
+                )
+                logger.exception("SSE 问答失败", extra={"extra_fields": {"thread_id": payload.thread_id}})
+                yield f"event: error\ndata: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         event_stream(),

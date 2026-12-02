@@ -41,12 +41,16 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
     llm_temperature: float = 0.1
+    # 成本账本单价（美元 / 百万 token），按实际服务商价格配置；默认 0 表示只统计 token
+    llm_input_price_per_million: float = 0.0
+    llm_output_price_per_million: float = 0.0
 
     # Embedding（建议 bge-m3）
     embedding_base_url: str = "https://api.siliconflow.cn/v1"
     embedding_api_key: str = ""
     embedding_model: str = "BAAI/bge-m3"
     embedding_dim: int = 1024
+    embedding_price_per_million: float = 0.0
 
     # 图存储：networkx | neo4j
     graph_backend: str = "networkx"

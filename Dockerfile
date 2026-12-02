@@ -39,6 +39,7 @@ COPY migrations ./migrations
 COPY app ./app
 COPY industries ./industries
 COPY scripts ./scripts
+COPY web ./web
 
 RUN chown -R app:app /app && mkdir -p /app/.data && chown app:app /app/.data
 

@@ -1,0 +1,908 @@
+/* ChainLens 控制台：无构建依赖的原生 JS，负责登录、SSE 问答、图谱与账本渲染。 */
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const NODE_LABELS = {
+  planner: "Planner · 查询规划",
+  graph_scout: "GraphScout · 图谱检索",
+  doc_scout: "DocScout · 文档召回",
+  analyst: "Analyst · 证据分析",
+  critic: "Critic · 事实核查",
+  writer: "Writer · 报告撰写",
+};
+
+const VIEW_META = {
+  ask: ["智能问答", "Planner → GraphScout / DocScout → Analyst → Critic → Writer"],
+  graph: ["图谱探索", "实体链接 + 多跳子图，直接查看产业链关系"],
+  history: ["运行历史", "每次问答的耗时、Token、成本与反馈"],
+  usage: ["用量账本", "按日聚合的调用量与成本，用于容量与预算评估"],
+};
+
+const PALETTE = ["#5b8cff", "#22c3a6", "#f5a524", "#f06b9a", "#a78bfa", "#38bdf8", "#f97316", "#84cc16"];
+
+const store = {
+  token: localStorage.getItem("cl_token") || "",
+  refresh: localStorage.getItem("cl_refresh") || "",
+  user: null,
+  meta: null,
+  currentRunId: null,
+  historyRunId: null,
+  runsOffset: 0,
+  runsTotal: 0,
+  streaming: false,
+};
+
+/* ---------------- 基础工具 ---------------- */
+
+function toast(message, isError = false) {
+  const el = $("#toast");
+  el.textContent = message;
+  el.classList.toggle("error", isError);
+  el.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+function escapeHtml(value) {
+  return String(value).replace(
+    /[&<>"']/g,
+    (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char],
+  );
+}
+
+function truncate(text, limit = 120) {
+  const value = String(text || "").replace(/\s+/g, " ").trim();
+  return value.length > limit ? value.slice(0, limit) + "…" : value;
+}
+
+function formatNumber(value) {
+  return Number(value || 0).toLocaleString("zh-CN");
+}
+
+function formatCost(value) {
+  const cost = Number(value || 0);
+  if (!cost) return "$0";
+  return cost < 0.01 ? `$${cost.toFixed(6)}` : `$${cost.toFixed(4)}`;
+}
+
+function formatTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function newThreadId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  return Math.random().toString(16).slice(2, 14);
+}
+
+/* ---------------- 认证 ---------------- */
+
+function setTokens(data) {
+  store.token = data.access_token || "";
+  store.refresh = data.refresh_token || "";
+  localStorage.setItem("cl_token", store.token);
+  localStorage.setItem("cl_refresh", store.refresh);
+}
+
+function clearTokens() {
+  store.token = "";
+  store.refresh = "";
+  store.user = null;
+  localStorage.removeItem("cl_token");
+  localStorage.removeItem("cl_refresh");
+}
+
+async function refreshToken() {
+  if (!store.refresh) return false;
+  try {
+    const res = await fetch("/api/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: store.refresh }),
+    });
+    if (!res.ok) return false;
+    setTokens(await res.json());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (store.token) headers.Authorization = `Bearer ${store.token}`;
+  if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+
+  let response = await fetch(path, { ...options, headers });
+  if (response.status === 401 && (await refreshToken())) {
+    headers.Authorization = `Bearer ${store.token}`;
+    response = await fetch(path, { ...options, headers });
+  }
+  if (!response.ok) {
+    throw new Error(await responseError(response));
+  }
+  return response;
+}
+
+async function responseError(response) {
+  try {
+    const body = await response.json();
+    if (typeof body.detail === "string") return body.detail;
+    if (Array.isArray(body.detail)) return body.detail.map((item) => item.msg || "参数错误").join("；");
+  } catch {
+    /* ignore */
+  }
+  return `请求失败（${response.status}）`;
+}
+
+function showLogin() {
+  $("#shell").classList.add("hidden");
+  $("#login").classList.remove("hidden");
+  $("#login-error").textContent = "";
+}
+
+function showShell() {
+  $("#login").classList.add("hidden");
+  $("#shell").classList.remove("hidden");
+}
+
+async function login(username, password) {
+  const body = new URLSearchParams({ username, password });
+  const response = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+  });
+  if (!response.ok) throw new Error(await responseError(response));
+  setTokens(await response.json());
+  await loadSession();
+  showShell();
+}
+
+async function loadSession() {
+  const response = await api("/api/meta");
+  const meta = await response.json();
+  store.meta = meta;
+  store.user = meta.user;
+  $("#user-chip").textContent = `${meta.user.username}${meta.user.is_superuser ? " · admin" : ""}`;
+  $("#industry-pill").textContent = meta.industry.label || meta.industry.name;
+  $("#version").textContent = `v${meta.version}`;
+}
+
+function logout() {
+  clearTokens();
+  showLogin();
+}
+
+/* ---------------- 视图切换 ---------------- */
+
+function switchView(view) {
+  $$(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));
+  $$(".view").forEach((section) => section.classList.toggle("hidden", section.id !== `view-${view}`));
+  const [title, subtitle] = VIEW_META[view] || VIEW_META.ask;
+  $("#view-title").textContent = title;
+  $("#view-subtitle").textContent = subtitle;
+  if (view === "history") loadRuns(true);
+  if (view === "usage") loadUsage();
+}
+
+/* ---------------- Markdown ---------------- */
+
+function renderMarkdown(text) {
+  const lines = escapeHtml(text || "").split(/\r?\n/);
+  const out = [];
+  let inList = false;
+  let inCode = false;
+  let codeBuffer = [];
+
+  const inline = (value) =>
+    value
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\[S(\d+)\]/g, '<span class="cite">S$1</span>');
+
+  const closeList = () => {
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+  };
+
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      closeList();
+      if (inCode) {
+        out.push(`<pre><code>${codeBuffer.join("\n")}</code></pre>`);
+        codeBuffer = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeBuffer.push(line);
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${inline(line.replace(/^\s*[-*]\s+/, ""))}</li>`);
+      continue;
+    }
+    closeList();
+    if (/^###\s+/.test(line)) {
+      out.push(`<h4>${inline(line.replace(/^###\s+/, ""))}</h4>`);
+    } else if (/^##\s+/.test(line)) {
+      out.push(`<h3>${inline(line.replace(/^##\s+/, ""))}</h3>`);
+    } else if (/^#\s+/.test(line)) {
+      out.push(`<h3>${inline(line.replace(/^#\s+/, ""))}</h3>`);
+    } else if (/^>\s?/.test(line)) {
+      out.push(`<blockquote>${inline(line.replace(/^>\s?/, ""))}</blockquote>`);
+    } else if (line.trim()) {
+      out.push(`<p>${inline(line)}</p>`);
+    }
+  }
+  closeList();
+  if (inCode) out.push(`<pre><code>${codeBuffer.join("\n")}</code></pre>`);
+  return out.join("\n");
+}
+
+/* ---------------- 问答 ---------------- */
+
+function resetAnswer() {
+  store.currentRunId = null;
+  $("#answer-card").classList.add("hidden");
+  $("#answer").innerHTML = "";
+  $("#answer-meta").innerHTML = "";
+  $("#feedback-state").textContent = "";
+  $$("#feedback [data-rating]").forEach((button) => button.classList.remove("active"));
+  $("#graph-meta").textContent = "—";
+  $("#graph-canvas").innerHTML = '<p class="empty">问答完成后自动加载命中的实体子图。</p>';
+  $("#graph-legend").innerHTML = "";
+}
+
+function setStreaming(active) {
+  store.streaming = active;
+  const button = $("#ask-btn");
+  button.disabled = active;
+  button.textContent = active ? "分析中…" : "开始分析";
+  const state = $("#stream-state");
+  if (active) {
+    state.className = "status running";
+    state.textContent = "运行中";
+  } else if (!state.classList.contains("ok") && !state.classList.contains("error")) {
+    state.className = "status idle";
+    state.textContent = "待命";
+  }
+}
+
+function addStep(node, title, summary, done = true) {
+  const timeline = $("#timeline");
+  const empty = $(".empty", timeline);
+  if (empty) empty.remove();
+  const item = document.createElement("li");
+  item.className = `step${done ? " done" : ""}`;
+  const dot = document.createElement("span");
+  dot.className = "dot";
+  const body = document.createElement("div");
+  const heading = document.createElement("strong");
+  heading.textContent = title;
+  const text = document.createElement("p");
+  text.textContent = summary;
+  body.append(heading, text);
+  item.append(dot, body);
+  timeline.append(item);
+  item.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  return item;
+}
+
+function updateStep(item, summary) {
+  const text = $("p", item);
+  if (text) text.textContent = summary;
+}
+
+function stepSummary(node, update) {
+  if (!update || typeof update !== "object") return "完成";
+  if (node === "planner") {
+    const plan = Array.isArray(update.plan) ? update.plan : [];
+    const entities = Array.isArray(update.seed_entities) ? update.seed_entities : [];
+    return `拆解 ${plan.length} 个子问题${entities.length ? ` · 实体：${entities.join("、")}` : ""}`;
+  }
+  if (node === "graph_scout") {
+    const contexts = Array.isArray(update.graph_evidence) ? update.graph_evidence : [];
+    const nodes = contexts.reduce((sum, item) => sum + (item.nodes || []).length, 0);
+    const edges = contexts.reduce((sum, item) => sum + (item.edges || []).length, 0);
+    return `命中 ${nodes} 个节点 / ${edges} 条关系${update.degraded ? " · 已降级" : ""}`;
+  }
+  if (node === "doc_scout") {
+    return `召回 ${(update.doc_evidence || []).length} 条文档证据`;
+  }
+  if (node === "analyst") {
+    return truncate(update.analysis, 150) || "分析完成";
+  }
+  if (node === "critic") {
+    if (update.needs_revision) return `需要补充证据：${truncate(update.critique, 130)}`;
+    return `证据充分${update.critique ? "：" + truncate(update.critique, 130) : ""}`;
+  }
+  if (node === "writer") {
+    return "生成带引用的最终报告";
+  }
+  return "完成";
+}
+
+function answerMeta(data) {
+  const chips = [];
+  if (data.latency_ms !== undefined) chips.push(`<span class="chip">${(data.latency_ms / 1000).toFixed(1)} s</span>`);
+  if (data.tokens) chips.push(`<span class="chip">${formatNumber(data.tokens)} tokens</span>`);
+  if (data.cost !== undefined) chips.push(`<span class="chip">${formatCost(data.cost)}</span>`);
+  if (data.rounds) chips.push(`<span class="chip">${data.rounds} 轮</span>`);
+  if (data.citations) chips.push(`<span class="chip">${data.citations} 处引用</span>`);
+  if (data.cached) chips.push('<span class="chip accent">缓存命中</span>');
+  return chips.join("");
+}
+
+function parseFrame(frame) {
+  let event = "message";
+  const dataLines = [];
+  for (const line of frame.split("\n")) {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+  }
+  let data = {};
+  const raw = dataLines.join("\n");
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = { raw };
+    }
+  }
+  return { event, data };
+}
+
+async function ask(question) {
+  resetAnswer();
+  setStreaming(true);
+  const timeline = $("#timeline");
+  timeline.innerHTML = "";
+  addStep("start", "请求已提交", "正在创建 Agent 会话…");
+
+  const payload = {
+    question,
+    thread_id: newThreadId(),
+    retrieval_mode: $("#mode").value,
+    use_critic: $("#critic").checked,
+  };
+
+  const headers = { "Content-Type": "application/json" };
+  if (store.token) headers.Authorization = `Bearer ${store.token}`;
+
+  let response;
+  try {
+    response = await fetch("/api/ask", { method: "POST", headers, body: JSON.stringify(payload) });
+    if (response.status === 401 && (await refreshToken())) {
+      headers.Authorization = `Bearer ${store.token}`;
+      response = await fetch("/api/ask", { method: "POST", headers, body: JSON.stringify(payload) });
+    }
+    if (!response.ok) throw new Error(await responseError(response));
+  } catch (error) {
+    setStreaming(false);
+    $("#stream-state").className = "status error";
+    $("#stream-state").textContent = "失败";
+    addStep("error", "请求失败", error.message);
+    toast(error.message, true);
+    return;
+  }
+
+  const ctx = { report: "", seedEntities: [], steps: {} };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() || "";
+      for (const frame of frames) {
+        if (!frame.trim()) continue;
+        const { event, data } = parseFrame(frame);
+        if (event === "start") continue;
+        if (event === "done") {
+          const meta = $("#stream-state");
+          meta.className = "status ok";
+          meta.textContent = "完成";
+          store.currentRunId = data.run_id || null;
+          $("#answer-meta").innerHTML = answerMeta(data);
+          $("#answer-card").classList.remove("hidden");
+          if (ctx.report) $("#answer").innerHTML = renderMarkdown(ctx.report);
+          if (data.run_id) {
+            $("#feedback-state").textContent = "已记录本次运行";
+          }
+          if (ctx.seedEntities.length) loadGraph(ctx.seedEntities, 2, "panel");
+          continue;
+        }
+        if (event === "error") {
+          const meta = $("#stream-state");
+          meta.className = "status error";
+          meta.textContent = "失败";
+          addStep("error", "运行失败", data.error || "未知错误");
+          toast(data.error || "运行失败", true);
+          continue;
+        }
+        if (!NODE_LABELS[event]) continue;
+        const update = data.update || {};
+        if (event === "planner" && Array.isArray(update.seed_entities)) {
+          ctx.seedEntities = update.seed_entities;
+        }
+        if (event === "writer" && update.final_report) {
+          ctx.report = update.final_report;
+          $("#answer").innerHTML = renderMarkdown(ctx.report);
+          $("#answer-card").classList.remove("hidden");
+        }
+        if (ctx.steps[event]) {
+          updateStep(ctx.steps[event], stepSummary(event, update));
+        } else {
+          ctx.steps[event] = addStep(event, NODE_LABELS[event], stepSummary(event, update));
+        }
+      }
+    }
+  } catch (error) {
+    addStep("error", "连接中断", error.message);
+    toast("流式连接中断", true);
+  } finally {
+    const state = $("#stream-state");
+    const terminal = state.classList.contains("ok") || state.classList.contains("error");
+    setStreaming(false);
+    if (!terminal) {
+      state.className = "status ok";
+      state.textContent = "完成";
+    }
+  }
+}
+
+/* ---------------- 图谱 ---------------- */
+
+function svgElement(tag, attributes = {}) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+  return element;
+}
+
+function colorFor(type) {
+  let hash = 0;
+  for (const char of String(type || "unknown")) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return PALETTE[hash % PALETTE.length];
+}
+
+function renderGraph(container, data, metaElement, legendElement) {
+  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+  const edges = Array.isArray(data.edges) ? data.edges : [];
+  container.innerHTML = "";
+  if (legendElement) legendElement.innerHTML = "";
+
+  if (!nodes.length) {
+    container.innerHTML = '<p class="empty">没有命中实体，换一个公司名或环节名试试。</p>';
+    if (metaElement) metaElement.textContent = "0 节点";
+    return;
+  }
+
+  const width = container.clientWidth || 520;
+  const height = container.clientHeight || 330;
+  const index = new Map(nodes.map((node) => [node.name, node]));
+  const validEdges = edges.filter((edge) => index.has(edge.head) && index.has(edge.tail));
+  const degree = new Map(nodes.map((node) => [node.name, 0]));
+  validEdges.forEach((edge) => {
+    degree.set(edge.head, (degree.get(edge.head) || 0) + 1);
+    degree.set(edge.tail, (degree.get(edge.tail) || 0) + 1);
+  });
+
+  const graphNodes = nodes.map((node, i) => ({
+    ...node,
+    x: width / 2 + Math.cos((i / nodes.length) * Math.PI * 2) * width * 0.22,
+    y: height / 2 + Math.sin((i / nodes.length) * Math.PI * 2) * height * 0.22,
+    vx: 0,
+    vy: 0,
+  }));
+  const position = new Map(graphNodes.map((node) => [node.name, node]));
+
+  // 轻量力导向布局：斥力 + 边弹簧 + 向心引力
+  const k = Math.sqrt((width * height) / Math.max(graphNodes.length, 1)) * 0.5;
+  for (let iteration = 0; iteration < 300; iteration += 1) {
+    const alpha = 1 - iteration / 320;
+    for (let i = 0; i < graphNodes.length; i += 1) {
+      for (let j = i + 1; j < graphNodes.length; j += 1) {
+        const a = graphNodes[i];
+        const b = graphNodes[j];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        const distance = Math.sqrt(dx * dx + dy * dy) || 0.01;
+        const force = Math.min((k * k) / (distance * distance), 60);
+        dx /= distance;
+        dy /= distance;
+        a.vx -= dx * force;
+        a.vy -= dy * force;
+        b.vx += dx * force;
+        b.vy += dy * force;
+      }
+    }
+    for (const edge of validEdges) {
+      const a = position.get(edge.head);
+      const b = position.get(edge.tail);
+      if (!a || !b) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const distance = Math.sqrt(dx * dx + dy * dy) || 0.01;
+      const force = (distance - k * 1.45) * 0.035;
+      a.vx += (dx / distance) * force;
+      a.vy += (dy / distance) * force;
+      b.vx -= (dx / distance) * force;
+      b.vy -= (dy / distance) * force;
+    }
+    for (const node of graphNodes) {
+      node.vx += (width / 2 - node.x) * 0.006;
+      node.vy += (height / 2 - node.y) * 0.006;
+      node.vx *= 0.84;
+      node.vy *= 0.84;
+      node.x = Math.max(36, Math.min(width - 36, node.x + node.vx * alpha));
+      node.y = Math.max(28, Math.min(height - 28, node.y + node.vy * alpha));
+    }
+  }
+
+  const svg = svgElement("svg", { viewBox: `0 0 ${width} ${height}`, role: "img" });
+  const edgeLayer = svgElement("g");
+  const nodeLayer = svgElement("g");
+  svg.append(edgeLayer, nodeLayer);
+
+  const edgeElements = [];
+  for (const edge of validEdges) {
+    const a = position.get(edge.head);
+    const b = position.get(edge.tail);
+    const line = svgElement("line", {
+      x1: a.x,
+      y1: a.y,
+      x2: b.x,
+      y2: b.y,
+      stroke: "rgba(148,163,184,0.28)",
+      "stroke-width": 1.2,
+    });
+    edgeLayer.append(line);
+    let label = null;
+    if (validEdges.length <= 36) {
+      label = svgElement("text", {
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2 - 3,
+        fill: "#8b9ab8",
+        "font-size": 9,
+        "text-anchor": "middle",
+        stroke: "#0a1120",
+        "stroke-width": 3,
+        "paint-order": "stroke",
+      });
+      label.textContent = edge.relation || "";
+      edgeLayer.append(label);
+    }
+    edgeElements.push({ edge, line, label, a, b });
+  }
+
+  const nodeElements = new Map();
+  for (const node of graphNodes) {
+    const group = svgElement("g", { style: "cursor:pointer" });
+    const radius = 5.5 + Math.min(degree.get(node.name) || 0, 6) * 0.9;
+    const circle = svgElement("circle", {
+      cx: node.x,
+      cy: node.y,
+      r: radius,
+      fill: colorFor(node.type),
+      stroke: "rgba(231,237,251,0.55)",
+      "stroke-width": 1,
+    });
+    const title = svgElement("title");
+    title.textContent = `${node.name}${node.type ? ` · ${node.type}` : ""}${node.description ? `\n${node.description}` : ""}`;
+    circle.append(title);
+    const label = svgElement("text", {
+      x: node.x,
+      y: node.y + radius + 13,
+      fill: "#cfe0ff",
+      "font-size": 10.5,
+      "text-anchor": "middle",
+      stroke: "#0a1120",
+      "stroke-width": 3,
+      "paint-order": "stroke",
+    });
+    label.textContent = node.name;
+    group.append(circle, label);
+    nodeLayer.append(group);
+    nodeElements.set(node.name, { group, circle, label, node });
+  }
+
+  // 悬停高亮：节点 + 相邻边 + 相邻节点
+  function highlight(name, active) {
+    const neighbors = new Set([name]);
+    edgeElements.forEach((item) => {
+      if (item.edge.head === name) neighbors.add(item.edge.tail);
+      if (item.edge.tail === name) neighbors.add(item.edge.head);
+    });
+    edgeElements.forEach((item) => {
+      const connected = item.edge.head === name || item.edge.tail === name;
+      item.line.style.opacity = active ? (connected ? "1" : "0.08") : "";
+      item.line.style.stroke = active && connected ? "rgba(91,140,255,0.75)" : "";
+      if (item.label) item.label.style.opacity = active ? (connected ? "1" : "0.05") : "";
+    });
+    nodeElements.forEach((item, nodeName) => {
+      item.group.style.opacity = active ? (neighbors.has(nodeName) ? "1" : "0.18") : "";
+    });
+  }
+
+  nodeElements.forEach((item, name) => {
+    item.group.addEventListener("mouseenter", () => highlight(name, true));
+    item.group.addEventListener("mouseleave", () => highlight(name, false));
+  });
+
+  container.append(svg);
+  if (metaElement) metaElement.textContent = `${nodes.length} 节点 · ${validEdges.length} 关系`;
+
+  if (legendElement) {
+    const types = [...new Set(nodes.map((node) => node.type).filter(Boolean))];
+    legendElement.innerHTML = types
+      .map((type) => `<span><i style="background:${colorFor(type)}"></i>${escapeHtml(type)}</span>`)
+      .join("");
+  }
+}
+
+async function loadGraph(names, hops = 2, target = "panel") {
+  const unique = [...new Set(names.filter(Boolean))];
+  if (!unique.length) return;
+  try {
+    const response = await api(`/api/graph?names=${encodeURIComponent(unique.join(","))}&hops=${hops}`);
+    const data = await response.json();
+    if (target === "panel") {
+      renderGraph($("#graph-canvas"), data, $("#graph-meta"), $("#graph-legend"));
+    } else {
+      renderGraph($("#graph-full"), data, null, $("#graph-full-legend"));
+    }
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+/* ---------------- 历史 ---------------- */
+
+function runItem(run) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = "run-item";
+  item.dataset.id = String(run.id);
+
+  const question = document.createElement("div");
+  question.className = "run-q";
+  question.textContent = run.question;
+
+  const meta = document.createElement("div");
+  meta.className = "run-meta";
+  const statusClass = run.status === "ok" ? "ok" : "error";
+  const statusText = run.status === "ok" ? (run.cached ? "缓存" : "成功") : "失败";
+  meta.innerHTML = `
+    <span>${formatTime(run.created_at)}</span>
+    <span>${escapeHtml(run.retrieval_mode)}</span>
+    <span>${(run.latency_ms / 1000).toFixed(1)} s</span>
+    <span>${formatNumber(run.tokens)} tokens</span>
+    <span class="badge ${statusClass}">${statusText}</span>
+    ${run.feedback ? `<span>${run.feedback > 0 ? "👍" : "👎"}</span>` : ""}
+  `;
+  item.append(question, meta);
+  return item;
+}
+
+async function loadRuns(reset = false) {
+  if (reset) {
+    store.runsOffset = 0;
+    $("#run-list").innerHTML = '<p class="empty">加载中…</p>';
+  }
+  try {
+    const response = await api(`/api/runs?limit=20&offset=${store.runsOffset}`);
+    const data = await response.json();
+    store.runsTotal = data.total;
+    store.runsOffset += data.items.length;
+    if (reset) $("#run-list").innerHTML = "";
+    if (!data.items.length && reset) {
+      $("#run-list").innerHTML = '<p class="empty">还没有运行记录，先去提一个问题。</p>';
+    }
+    data.items.forEach((run) => $("#run-list").append(runItem(run)));
+    $("#load-more").classList.toggle("hidden", store.runsOffset >= store.runsTotal);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function openRun(runId) {
+  try {
+    const response = await api(`/api/runs/${runId}`);
+    const run = await response.json();
+    store.historyRunId = run.id;
+    $$(".run-item").forEach((item) => item.classList.toggle("active", item.dataset.id === String(run.id)));
+    $("#history-question").textContent = run.question;
+    $("#history-meta").innerHTML = answerMeta(run);
+    $("#history-answer").innerHTML = run.answer
+      ? renderMarkdown(run.answer)
+      : `<p class="muted">${escapeHtml(run.error || "本次运行没有生成答案。")}</p>`;
+    $("#history-feedback-state").textContent =
+      run.feedback > 0 ? "已标记为有用" : run.feedback < 0 ? "已标记为无用" : "尚未评价";
+    $$("#history-feedback [data-rating]").forEach((button) => {
+      button.classList.toggle("active", Number(button.dataset.rating) === run.feedback);
+    });
+    $("#history-detail").classList.remove("hidden");
+    $("#history-detail").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function sendFeedback(runId, rating, stateElement) {
+  if (!runId) {
+    toast("运行记录尚未生成，暂时无法评价", true);
+    return;
+  }
+  try {
+    const response = await api(`/api/runs/${runId}/feedback`, {
+      method: "POST",
+      body: JSON.stringify({ rating, note: "" }),
+    });
+    const data = await response.json();
+    stateElement.textContent = data.feedback > 0 ? "已标记为有用" : data.feedback < 0 ? "已标记为无用" : "已取消评价";
+    toast("反馈已记录");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+/* ---------------- 用量 ---------------- */
+
+async function loadUsage() {
+  try {
+    const response = await api("/api/usage/summary?days=14");
+    const data = await response.json();
+    const positive = data.feedback_positive;
+    const negative = data.feedback_negative;
+    const satisfaction = positive + negative ? Math.round((positive / (positive + negative)) * 100) : 0;
+    $("#usage-stats").innerHTML = `
+      <div class="stat"><span>问答次数</span><strong>${formatNumber(data.runs)}</strong><small>缓存命中 ${formatNumber(data.cache_hits)} 次</small></div>
+      <div class="stat"><span>Token 消耗</span><strong>${formatNumber(data.tokens)}</strong><small>输入 ${formatNumber(data.prompt_tokens)} / 输出 ${formatNumber(data.completion_tokens)}</small></div>
+      <div class="stat"><span>预估成本</span><strong>${formatCost(data.cost)}</strong><small>按配置单价计算</small></div>
+      <div class="stat"><span>平均延迟</span><strong>${(data.avg_latency_ms / 1000).toFixed(1)} s</strong><small>满意度 ${satisfaction}% · 👍 ${positive} / 👎 ${negative}</small></div>
+    `;
+
+    const chart = $("#usage-chart");
+    chart.innerHTML = "";
+    if (!data.daily.length) {
+      chart.innerHTML = '<p class="empty">最近 14 天没有运行记录。</p>';
+      $("#usage-table").innerHTML = "";
+      return;
+    }
+    const maxTokens = Math.max(...data.daily.map((item) => item.tokens), 1);
+    data.daily.forEach((item) => {
+      const column = document.createElement("div");
+      column.className = "bar-col";
+      column.title = `${item.date} · ${formatNumber(item.tokens)} tokens · ${formatCost(item.cost)}`;
+      const bar = document.createElement("div");
+      bar.className = "bar";
+      bar.style.height = `${Math.max((item.tokens / maxTokens) * 100, 2)}%`;
+      const label = document.createElement("span");
+      label.className = "bar-label";
+      label.textContent = item.date.slice(5);
+      column.append(bar, label);
+      chart.append(column);
+    });
+
+    const rows = [...data.daily]
+      .reverse()
+      .map(
+        (item) => `<tr>
+          <td>${item.date}</td>
+          <td class="num">${formatNumber(item.runs)}</td>
+          <td class="num">${formatNumber(item.tokens)}</td>
+          <td class="num">${formatCost(item.cost)}</td>
+        </tr>`,
+      )
+      .join("");
+    $("#usage-table").innerHTML = `<table>
+      <thead><tr><th>日期</th><th>问答</th><th>Token</th><th>成本</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+/* ---------------- 事件绑定 ---------------- */
+
+function bindEvents() {
+  $("#login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = $("button[type=submit]", form);
+    button.disabled = true;
+    $("#login-error").textContent = "";
+    try {
+      await login(form.username.value.trim(), form.password.value);
+      switchView("ask");
+    } catch (error) {
+      $("#login-error").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $("#logout").addEventListener("click", logout);
+
+  $$(".nav-item").forEach((item) => {
+    item.addEventListener("click", () => switchView(item.dataset.view));
+  });
+
+  $$("#examples button").forEach((button) => {
+    button.addEventListener("click", () => {
+      $("#question").value = button.textContent.trim();
+      $("#question").focus();
+    });
+  });
+
+  $("#ask-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (store.streaming) return;
+    const question = $("#question").value.trim();
+    if (!question) return;
+    ask(question);
+  });
+
+  $("#feedback").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-rating]");
+    if (!button) return;
+    $$("#feedback [data-rating]").forEach((item) => item.classList.toggle("active", item === button));
+    sendFeedback(store.currentRunId, Number(button.dataset.rating), $("#feedback-state"));
+  });
+
+  $("#graph-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const names = $("#graph-names").value.split(/[,，\s]+/).filter(Boolean);
+    loadGraph(names, Number($("#graph-hops").value), "full");
+  });
+
+  $("#refresh-runs").addEventListener("click", () => loadRuns(true));
+  $("#load-more").addEventListener("click", () => loadRuns(false));
+
+  $("#run-list").addEventListener("click", (event) => {
+    const item = event.target.closest(".run-item");
+    if (item) openRun(Number(item.dataset.id));
+  });
+
+  $("#history-feedback").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-rating]");
+    if (!button) return;
+    $$("#history-feedback [data-rating]").forEach((item) => item.classList.toggle("active", item === button));
+    sendFeedback(store.historyRunId, Number(button.dataset.rating), $("#history-feedback-state"));
+  });
+}
+
+async function init() {
+  bindEvents();
+  if (!store.token) {
+    showLogin();
+    return;
+  }
+  try {
+    await loadSession();
+    showShell();
+  } catch {
+    clearTokens();
+    showLogin();
+  }
+}
+
+document.addEventListener("DOMContentLoaded", init);

@@ -4,7 +4,7 @@
 
 输入一个自然语言问题，系统自动完成 **查询规划 → 实体链接 → 图谱多跳 → 文档召回 → 多 Agent 分析/评审 → 带引用报告**。
 
-![tests](https://img.shields.io/badge/tests-27%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-31%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![stack](https://img.shields.io/badge/FastAPI-LangGraph%20%7C%20Neo4j%20%7C%20Milvus%20%7C%20MySQL-orange)
 
@@ -21,6 +21,8 @@
 - **本体约束抽取**：本体编译为 JSON Schema，LLM 只能输出白名单内的实体/关系；写入图库前再做一次 domain / range 与子类闭包校验。
 - **混合检索**：实体链接 + 2 跳子图 + 向量召回 + 图感知重排；图库或向量库故障时自动降级，不阻塞问答。
 - **LangGraph 多 Agent**：Planner / GraphScout / DocScout / Analyst / Critic / Writer，支持并行检索、critic 循环、条件边与 SSE 逐节点输出。
+- **内置 Web 控制台**：登录、流式问答、Agent 轨迹、产业链子图、历史回放与用量看板；原生 JS + SVG，无前端构建步骤。
+- **运行账本**：每次问答落库，记录用户、行业、检索模式、耗时、token、成本与用户反馈，支撑成本核算与质量闭环。
 - **行业可插拔**：一个行业 = 一套本体 + 种子实体 + 语料 + 评测集，`INDUSTRY` 一键切换，代码零改动；内置锂电、光伏两个包。
 - **权限与审计**：User / Role / Permission + JWT access/refresh + PBKDF2 + 审计日志，语义对齐 Django auth。
 - **可观测性**：JSON 日志、X-Request-ID 全链路透传、Prometheus 指标、`/healthz` `/readyz` `/metrics`。
@@ -61,6 +63,7 @@ flowchart LR
 | 本体 | OWL + SHACL + rdflib |
 | LLM / Embedding | DeepSeek / 通义 text-embedding-v3（均为 OpenAI 兼容接口，可替换） |
 | API | FastAPI + SSE |
+| 控制台 | 原生 JS + SVG（无构建） |
 | 认证 | JWT + PBKDF2 + RBAC |
 | 迁移与交付 | Alembic + Docker + GitHub Actions |
 
@@ -78,6 +81,7 @@ docker compose ps           # mysql/redis/neo4j/milvus/etcd/minio/app 均应为 
 
 启动后：
 
+- Web 控制台：<http://localhost:8000/>（`admin / admin12345`）
 - API 文档：<http://localhost:8000/docs>
 - 健康检查：<http://localhost:8000/healthz>、<http://localhost:8000/readyz>
 - Prometheus：<http://localhost:8000/metrics>
@@ -132,6 +136,34 @@ curl -N -X POST http://localhost:8000/api/ask \
 # 图谱子图
 curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2" \
   -H "Authorization: Bearer $TOKEN"
+```
+
+## Web 控制台
+
+`http://localhost:8000/` 是随服务一起发布的单页控制台，不需要 Node 或单独构建：
+
+| 视图 | 能力 |
+|---|---|
+| 智能问答 | 选择混合 / 仅向量 / 仅图谱，SSE 实时展示六个 Agent 节点；报告支持引用高亮 |
+| 产业链子图 | 问答后自动加载命中实体的 2 跳子图，也可手动输入实体与跳数；原生 SVG 力导向布局 |
+| 运行历史 | 回放历史问答，查看耗时、token、成本、引用数与缓存命中 |
+| 用量账本 | 按日聚合问答次数、token、成本、平均延迟与满意度 |
+
+每次问答都会写入 `agent_runs`：用户、行业、检索模式、耗时、prompt / completion token、成本、引用数、反馈。成本单价通过 `.env` 配置：
+
+```bash
+LLM_INPUT_PRICE_PER_MILLION=0.27
+LLM_OUTPUT_PRICE_PER_MILLION=1.10
+EMBEDDING_PRICE_PER_MILLION=0.07
+```
+
+相关接口：
+
+```bash
+GET  /api/runs                  # 当前用户历史（管理员可 all=true）
+GET  /api/runs/{id}             # 详情
+POST /api/runs/{id}/feedback    # rating: 1 / 0 / -1
+GET  /api/usage/summary?days=30 # 用量聚合
 ```
 
 ## 评测
@@ -225,7 +257,8 @@ chainlens/
 │  └─ photovoltaic/        # 光伏
 ├─ migrations/             # Alembic
 ├─ scripts/                # ingest / new_industry / backfill / evaluate / ask / smoke_test
-├─ tests/                  # 27 个单元测试
+├─ web/                    # 内置控制台（HTML / CSS / 原生 JS）
+├─ tests/                  # 31 个单元测试
 ├─ Dockerfile
 ├─ docker-compose.yml
 └─ pyproject.toml
@@ -234,7 +267,7 @@ chainlens/
 ## 开发
 
 ```bash
-pytest -q                 # 27 passed
+pytest -q                 # 31 passed
 ruff check .
 ruff format --check .
 ```
@@ -246,6 +279,6 @@ CI 执行同样的 lint / test，并构建 Docker 镜像。
 - `ENVIRONMENT=prod` 时会校验 `JWT_SECRET`、`ADMIN_PASSWORD` 与注册开关，不安全配置直接拒绝启动；
 - 登录/注册按 IP 限流，问答/入库按用户限流；Redis 故障自动退化为进程内计数；
 - 审计覆盖登录、注册、改密、入库、问答、角色分配与禁用用户；
-- 已知限制：示例数据为演示规模；实体主键仍是 `(name, industry)`，生产建议接股票代码等稳定 ID；当前为单租户模型，未包含前端。
+- 已知限制：示例数据为演示规模；实体主键仍是 `(name, industry)`，生产建议接股票代码等稳定 ID；当前为单租户模型，控制台为内置轻量实现。
 
 > 示例语料仅用于技术演示，不构成投资建议。

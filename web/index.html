@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ChainLens · 产业链情报控制台</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/assets/style.css" />
+  </head>
+  <body>
+    <!-- 登录 -->
+    <div id="login" class="login-screen">
+      <div class="login-card">
+        <div class="brand large">
+          <div class="brand-mark">CL</div>
+          <div>
+            <h1>ChainLens</h1>
+            <p>Ontology 驱动的产业链多 Agent 情报分析</p>
+          </div>
+        </div>
+        <form id="login-form" class="login-form">
+          <label>
+            用户名
+            <input name="username" autocomplete="username" placeholder="admin" required />
+          </label>
+          <label>
+            密码
+            <input name="password" type="password" autocomplete="current-password" placeholder="admin12345" required />
+          </label>
+          <button class="btn primary" type="submit">登录控制台</button>
+          <p id="login-error" class="form-error"></p>
+        </form>
+        <p class="hint">默认管理员由 <code>.env</code> 初始化：admin / admin12345</p>
+      </div>
+    </div>
+
+    <!-- 主控制台 -->
+    <div id="shell" class="shell hidden">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">CL</div>
+          <div>
+            <strong>ChainLens</strong>
+            <span>产业链情报台</span>
+          </div>
+        </div>
+
+        <nav class="nav">
+          <button class="nav-item active" data-view="ask">
+            <span class="nav-icon">◈</span>智能问答
+          </button>
+          <button class="nav-item" data-view="graph">
+            <span class="nav-icon">◎</span>图谱探索
+          </button>
+          <button class="nav-item" data-view="history">
+            <span class="nav-icon">◷</span>运行历史
+          </button>
+          <button class="nav-item" data-view="usage">
+            <span class="nav-icon">▤</span>用量账本
+          </button>
+        </nav>
+
+        <div class="sidebar-foot">
+          <span class="pill" id="industry-pill">锂电</span>
+          <span class="muted" id="version">v0.4.0</span>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div>
+            <h2 id="view-title">智能问答</h2>
+            <p id="view-subtitle" class="muted">
+              Planner → GraphScout / DocScout → Analyst → Critic → Writer
+            </p>
+          </div>
+          <div class="topbar-actions">
+            <span class="user-chip" id="user-chip">admin</span>
+            <button class="btn ghost small" id="logout" type="button">退出</button>
+          </div>
+        </header>
+
+        <!-- 问答 -->
+        <section id="view-ask" class="view">
+          <div class="ask-grid">
+            <div class="column">
+              <form id="ask-form" class="card composer">
+                <label class="sr-only" for="question">问题</label>
+                <textarea
+                  id="question"
+                  rows="4"
+                  placeholder="例如：碳酸锂价格下跌会通过哪些环节影响赣锋锂业和宁德时代？"
+                  required
+                ></textarea>
+                <div class="examples">
+                  <button type="button">碳酸锂价格下跌会如何传导到宁德时代？</button>
+                  <button type="button">从赣锋锂业到特斯拉的产业链路径是什么？</button>
+                  <button type="button">正极材料环节有哪些主要公司？</button>
+                </div>
+                <div class="composer-row">
+                  <label class="field inline">
+                    检索模式
+                    <select id="mode">
+                      <option value="hybrid">混合检索</option>
+                      <option value="vector_only">仅向量</option>
+                      <option value="graph_only">仅图谱</option>
+                    </select>
+                  </label>
+                  <label class="check">
+                    <input type="checkbox" id="critic" checked />
+                    Critic 复核
+                  </label>
+                  <button class="btn primary" id="ask-btn" type="submit">开始分析</button>
+                </div>
+              </form>
+
+              <div class="card">
+                <div class="card-head">
+                  <h3>Agent 执行轨迹</h3>
+                  <span id="stream-state" class="status idle">待命</span>
+                </div>
+                <ol id="timeline" class="timeline">
+                  <li class="empty">提交问题后，这里会实时显示每个 Agent 节点的输出。</li>
+                </ol>
+              </div>
+
+              <article class="card answer-card hidden" id="answer-card">
+                <div class="card-head">
+                  <h3>分析报告</h3>
+                  <div class="meta" id="answer-meta"></div>
+                </div>
+                <div class="markdown" id="answer"></div>
+                <div class="feedback" id="feedback">
+                  <span>这份报告有帮助吗？</span>
+                  <button data-rating="1" class="btn ghost small" type="button">有用</button>
+                  <button data-rating="-1" class="btn ghost small" type="button">无用</button>
+                  <span id="feedback-state" class="muted"></span>
+                </div>
+              </article>
+            </div>
+
+            <aside class="column rail">
+              <div class="card">
+                <div class="card-head">
+                  <h3>产业链子图</h3>
+                  <span id="graph-meta" class="muted">—</span>
+                </div>
+                <div id="graph-canvas" class="graph-canvas">
+                  <p class="empty">问答完成后自动加载命中的实体子图。</p>
+                </div>
+                <div class="legend" id="graph-legend"></div>
+              </div>
+              <div class="card tips">
+                <h3>本轮迭代</h3>
+                <ul>
+                  <li>SSE 逐节点输出</li>
+                  <li>图 + 向量混合检索</li>
+                  <li>运行账本与成本统计</li>
+                  <li>用户反馈闭环</li>
+                </ul>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- 图谱 -->
+        <section id="view-graph" class="view hidden">
+          <div class="card">
+            <form id="graph-form" class="graph-form">
+              <label class="field">
+                实体（逗号分隔）
+                <input id="graph-names" placeholder="宁德时代,赣锋锂业" />
+              </label>
+              <label class="field narrow">
+                跳数
+                <select id="graph-hops">
+                  <option>1</option>
+                  <option selected>2</option>
+                  <option>3</option>
+                </select>
+              </label>
+              <button class="btn primary" type="submit">加载子图</button>
+            </form>
+            <div id="graph-full" class="graph-full">
+              <p class="empty">输入实体名称查看多跳产业链关系。</p>
+            </div>
+            <div class="legend" id="graph-full-legend"></div>
+          </div>
+        </section>
+
+        <!-- 历史 -->
+        <section id="view-history" class="view hidden">
+          <div class="card">
+            <div class="card-head">
+              <h3>运行历史</h3>
+              <button id="refresh-runs" class="btn ghost small" type="button">刷新</button>
+            </div>
+            <div id="run-list" class="run-list">
+              <p class="empty">加载中…</p>
+            </div>
+            <button id="load-more" class="btn ghost hidden" type="button">加载更多</button>
+          </div>
+
+          <article class="card answer-card hidden" id="history-detail">
+            <div class="card-head">
+              <h3 id="history-question"></h3>
+              <div class="meta" id="history-meta"></div>
+            </div>
+            <div class="markdown" id="history-answer"></div>
+            <div class="feedback" id="history-feedback">
+              <span>评价：</span>
+              <button data-rating="1" class="btn ghost small" type="button">有用</button>
+              <button data-rating="-1" class="btn ghost small" type="button">无用</button>
+              <span id="history-feedback-state" class="muted"></span>
+            </div>
+          </article>
+        </section>
+
+        <!-- 用量 -->
+        <section id="view-usage" class="view hidden">
+          <div class="stats" id="usage-stats"></div>
+          <div class="card">
+            <div class="card-head">
+              <h3>每日 Token 消耗</h3>
+              <span class="muted">最近 14 天</span>
+            </div>
+            <div id="usage-chart" class="bar-chart"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>按日明细</h3></div>
+            <div id="usage-table" class="table-wrap"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast"></div>
+    <script src="/assets/app.js"></script>
+  </body>
+</html>

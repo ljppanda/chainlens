@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -16,7 +20,66 @@ from .metrics import METRICS
 _JSON_BLOCK = re.compile(r"\{.*\}", re.S)
 
 
-def _record(kind: str, model: str, started: float, tokens: int = 0, status: str = "ok") -> None:
+@dataclass
+class Usage:
+    """单次请求内的 token 与成本累计，用于运行账本。
+
+    通过 ContextVar 注入：同步调用直接读取；LangGraph 在线程池中执行节点时，
+    复制的是上下文映射而不是对象本身，因此多个节点仍然累加到同一个实例。
+    """
+
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    embedding_tokens: int = 0
+    cost: float = 0.0
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+_usage_var: ContextVar[Usage | None] = ContextVar("chainlens_usage", default=None)
+
+
+@contextmanager
+def usage_scope() -> Iterator[Usage]:
+    """采集一段代码内所有 LLM / Embedding 调用的用量。"""
+    usage = Usage()
+    token = _usage_var.set(usage)
+    try:
+        yield usage
+    finally:
+        _usage_var.reset(token)
+
+
+def _accumulate(kind: str, total: int, prompt: int, completion: int) -> None:
+    usage = _usage_var.get()
+    if usage is None:
+        return
+    settings = get_settings()
+    usage.calls += 1
+    usage.total_tokens += total
+    usage.prompt_tokens += prompt
+    usage.completion_tokens += completion
+    if kind == "embedding":
+        usage.embedding_tokens += total
+        usage.cost += total * settings.embedding_price_per_million / 1_000_000
+    else:
+        usage.cost += prompt * settings.llm_input_price_per_million / 1_000_000
+        usage.cost += completion * settings.llm_output_price_per_million / 1_000_000
+
+
+def _record(
+    kind: str,
+    model: str,
+    started: float,
+    tokens: int = 0,
+    status: str = "ok",
+    *,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+) -> None:
     METRICS.inc("chainlens_llm_requests_total", {"kind": kind, "model": model, "status": status})
     METRICS.observe(
         "chainlens_llm_request_duration_seconds",
@@ -25,6 +88,8 @@ def _record(kind: str, model: str, started: float, tokens: int = 0, status: str 
     )
     if tokens:
         METRICS.inc("chainlens_llm_tokens_total", {"kind": kind, "model": model}, tokens)
+    if status != "error":
+        _accumulate(kind, tokens, prompt_tokens, completion_tokens)
 
 
 def extract_json(text: str) -> dict[str, Any]:
@@ -88,7 +153,16 @@ class LLMClient:
             _record("chat", self.model, started, status="error")
             raise
         usage = getattr(response, "usage", None)
-        _record("chat", self.model, started, int(getattr(usage, "total_tokens", 0) or 0))
+        prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+        completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+        _record(
+            "chat",
+            self.model,
+            started,
+            int(getattr(usage, "total_tokens", 0) or 0),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
         return (response.choices[0].message.content or "").strip()
 
     def chat_json(self, system: str, user: str) -> dict[str, Any]:
@@ -108,11 +182,13 @@ class LLMClient:
                 _record("embedding", self.embedding_model, started, status="error")
                 raise
             usage = getattr(response, "usage", None)
+            total_tokens = int(getattr(usage, "total_tokens", 0) or 0)
             _record(
                 "embedding",
                 self.embedding_model,
                 started,
-                int(getattr(usage, "total_tokens", 0) or 0),
+                total_tokens,
+                prompt_tokens=total_tokens,
             )
             vectors.extend(item.embedding for item in response.data)
         return vectors

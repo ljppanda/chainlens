@@ -46,6 +46,7 @@ class Document(Base):
     title: Mapped[str] = mapped_column(String(255), default="")
     source: Mapped[str] = mapped_column(String(255), default="")
     uri: Mapped[str] = mapped_column(String(512), default="")
+    industry: Mapped[str] = mapped_column(String(64), default="", index=True)
     content_hash: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -139,7 +140,15 @@ def session_scope() -> Iterator[Session]:
         session.close()
 
 
-def save_document(external_id: str, title: str, source: str, uri: str, content_hash: str, chunks: list[str]) -> None:
+def save_document(
+    external_id: str,
+    title: str,
+    source: str,
+    uri: str,
+    content_hash: str,
+    chunks: list[str],
+    industry: str = "",
+) -> None:
     from sqlalchemy import select
 
     with session_scope() as session:
@@ -151,6 +160,7 @@ def save_document(external_id: str, title: str, source: str, uri: str, content_h
             title=title,
             source=source,
             uri=uri,
+            industry=industry,
             content_hash=content_hash,
         )
         session.add(document)

@@ -13,13 +13,15 @@
     # 只测检索指标，不调用 judge（更快、不花 token）
     python scripts/evaluate.py --no-judge
 
-结果写入 data/eval/results/<mode>.json，并汇总到 docs/eval_report.md。
+结果按行业写入 data/eval/results/<industry>/<mode>.json，并汇总到
+docs/eval_report.md（锂电）或 docs/eval_report_<industry>.md。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -31,12 +33,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.agents.graph import extract_citations, run_agent  # noqa: E402
-from app.llm import get_llm  # noqa: E402
-
-GOLDEN_PATH = ROOT / "data" / "eval" / "golden_set.json"
-RESULTS_DIR = ROOT / "data" / "eval" / "results"
-REPORT_PATH = ROOT / "docs" / "eval_report.md"
+RESULTS_ROOT = ROOT / "data" / "eval" / "results"
+REPORT_ROOT = ROOT / "docs"
 
 JUDGE_SYSTEM = """你是严格的 RAG 评测员。根据【问题】【参考答案】【模型报告】【证据】，给出三个 0~1 的分数：
 - faithfulness：报告中的每个事实是否都能在给定证据中找到支撑。出现证据之外的具体数字、交易、结论要扣分；标注 [S1] 但证据里没有对应内容的也要扣分。
@@ -119,6 +117,8 @@ def entity_recall(gold_entities: list[str], seeds: list[str]) -> float:
 
 
 def citation_validity(report: str, doc_count: int) -> float:
+    from app.agents.graph import extract_citations
+
     citations = extract_citations(report)
     if not citations:
         return 0.0
@@ -150,6 +150,8 @@ def build_evidence(result: dict[str, Any], limit: int = 5000) -> str:
 
 
 def judge(case: dict[str, Any], report: str, evidence: str) -> dict[str, Any]:
+    from app.llm import get_llm
+
     user = f"""【问题】{case["question"]}
 【参考答案】{case["gold_answer"]}
 【模型报告】{report[:3000]}
@@ -180,6 +182,8 @@ def run_mode(
     use_critic: bool,
     use_judge: bool,
 ) -> dict[str, Any]:
+    from app.agents.graph import run_agent
+
     label = retrieval_mode if use_critic else f"{retrieval_mode}_nocritic"
     records: list[dict[str, Any]] = []
 
@@ -239,8 +243,14 @@ def run_mode(
     return {"summary": summary, "records": records}
 
 
-def build_report() -> None:
-    files = sorted(RESULTS_DIR.glob("*.json"))
+def build_report(
+    results_dir: Path | None = None,
+    report_path: Path | None = None,
+    industry: str = "",
+) -> None:
+    results_dir = results_dir or RESULTS_ROOT / "lithium"
+    report_path = report_path or REPORT_ROOT / "eval_report.md"
+    files = sorted(results_dir.glob("*.json"))
     if not files:
         return
     runs = [json.loads(path.read_text(encoding="utf-8")) for path in files]
@@ -252,7 +262,10 @@ def build_report() -> None:
         "# ChainLens 离线评测报告",
         "",
         f"生成时间：{datetime.now().isoformat(timespec='seconds')}",
-        "",
+    ]
+    if industry:
+        lines += [f"行业包：`{industry}`", ""]
+    lines += [
         "## 指标说明",
         "",
         "- **证据召回**：golden set 中每条标准证据句是否被召回文档覆盖（归一化子串或句级相似度 ≥ 0.82）；",
@@ -338,8 +351,8 @@ def build_report() -> None:
         "",
         "> 说明：样本量较小，数字用于验证链路与消融方向，不代表生产效果；judge 为 LLM 打分，存在波动。",
     ]
-    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> None:
@@ -348,26 +361,38 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=0, help="只跑前 N 题，0 表示全部")
     parser.add_argument("--no-critic", action="store_true", help="关闭 critic 循环")
     parser.add_argument("--no-judge", action="store_true", help="跳过 LLM-as-judge")
+    parser.add_argument("--industry", default="", help="覆盖 INDUSTRY（默认读取环境变量或 lithium）")
+    parser.add_argument("--golden", default="", help="覆盖评测集路径")
     args = parser.parse_args()
 
-    cases = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
+    if args.industry:
+        os.environ["INDUSTRY"] = args.industry
+
+    from app.industry import get_industry_pack
+
+    pack = get_industry_pack()
+    golden_path = Path(args.golden) if args.golden else (pack.golden_path or ROOT / "data" / "eval" / "golden_set.json")
+    results_dir = RESULTS_ROOT / pack.name
+    report_path = REPORT_ROOT / ("eval_report.md" if pack.name == "lithium" else f"eval_report_{pack.name}.md")
+
+    cases = json.loads(golden_path.read_text(encoding="utf-8"))
     if args.limit > 0:
         cases = cases[: args.limit]
 
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    results_dir.mkdir(parents=True, exist_ok=True)
     USE_CRITIC = not args.no_critic
 
     for mode in [item.strip() for item in args.modes.split(",") if item.strip()]:
         run = run_mode(cases, mode, USE_CRITIC, not args.no_judge)
         label = run["summary"]["mode"]
-        (RESULTS_DIR / f"{label}.json").write_text(
+        (results_dir / f"{label}.json").write_text(
             json.dumps(run, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         print(f"[{label}] summary: {json.dumps(run['summary'], ensure_ascii=False)}", flush=True)
 
-    build_report()
-    print(f"report -> {REPORT_PATH.relative_to(ROOT)}", flush=True)
+    build_report(results_dir, report_path, industry=pack.name)
+    print(f"report -> {report_path.relative_to(ROOT)}", flush=True)
 
 
 if __name__ == "__main__":

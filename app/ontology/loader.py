@@ -15,7 +15,7 @@ from typing import Any
 
 from rdflib import OWL, RDF, RDFS, Graph, URIRef
 
-from ..config import get_settings, resolve_path
+from ..industry import get_industry_pack
 
 
 def _local(uri: Any) -> str:
@@ -190,4 +190,5 @@ class Ontology:
 
 @lru_cache
 def get_ontology() -> Ontology:
-    return Ontology.load(resolve_path(get_settings().ontology_path))
+    """加载当前行业包的本体；换行业只需切换 INDUSTRY。"""
+    return Ontology.load(get_industry_pack().ontology_path)

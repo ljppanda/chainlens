@@ -16,6 +16,9 @@ if TEST_DB.exists():
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB.as_posix()}"
 os.environ["GRAPH_BACKEND"] = "networkx"
 os.environ["VECTOR_BACKEND"] = "chroma"
+os.environ["CHROMA_DIR"] = (DATA_DIR / "test_chroma").as_posix()
+os.environ["INDUSTRY"] = "lithium"
+os.environ["INDUSTRY_NAMESPACE"] = "test"
 os.environ["REDIS_URL"] = ""
 os.environ["JWT_SECRET"] = "test-only-secret-0123456789abcdef"
 os.environ["ADMIN_USERNAME"] = "admin"

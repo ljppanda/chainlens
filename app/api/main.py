@@ -31,6 +31,7 @@ from ..auth.router import admin_router
 from ..auth.router import router as auth_router
 from ..auth.service import bootstrap_rbac, log_audit
 from ..config import get_settings
+from ..industry import get_industry_pack
 from ..ingest.pipeline import bootstrap, ingest_text
 from ..llm import get_llm
 from ..metrics import METRICS
@@ -272,7 +273,11 @@ def readyz() -> JSONResponse:
     ready = all(item["ok"] for item in checks.values() if item["critical"])
     return JSONResponse(
         status_code=200 if ready else 503,
-        content={"status": "ready" if ready else "degraded", "checks": checks},
+        content={
+            "status": "ready" if ready else "degraded",
+            "industry": settings.namespace,
+            "checks": checks,
+        },
     )
 
 
@@ -284,11 +289,18 @@ def health() -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             return {**fallback, "error": str(exc)}
 
+    pack = get_industry_pack()
     return {
         "status": "ok",
         "version": app.version,
         "environment": settings.environment,
         "auth": "enabled",
+        "industry": {
+            "name": pack.name,
+            "label": pack.label,
+            "legacy_layout": pack.legacy,
+            "ontology": pack.ontology_path.name,
+        },
         "bootstrap": getattr(app.state, "bootstrap", None),
         "graph": safe(lambda: get_graph_store().stats(), {"backend": settings.graph_backend}),
         "vector": safe(
@@ -398,6 +410,7 @@ def ask_sync(
     log_audit(user.id, user.username, "chat.ask", "question", payload.question[:120], _client_ip(request))
     return {
         "thread_id": payload.thread_id,
+        "industry": get_industry_pack().name,
         "answer": answer,
         "cached": False,
         "rounds": result.get("rounds", 0),

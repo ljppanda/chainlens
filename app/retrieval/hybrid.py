@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ..config import resolve_path
+from ..industry import get_industry_pack
 from ..llm import get_llm
 from ..metrics import METRICS
 from ..observability import get_logger
@@ -62,9 +62,9 @@ def graph_context(names: list[str], hops: int = 2, limit: int = 80) -> dict[str,
 
 
 def _fallback_documents(question: str, top_k: int) -> list[dict[str, Any]]:
-    """向量库为空或 embedding 不可用时，从内置语料做关键词召回，保证 demo 可跑。"""
-    documents_dir = resolve_path("data/seed/documents")
-    if not documents_dir.exists():
+    """向量库为空或 embedding 不可用时，从当前行业包语料做关键词召回，保证 demo 可跑。"""
+    documents_dir = get_industry_pack().documents_dir
+    if not documents_dir.is_dir():
         return []
 
     terms = [term for term in question.replace("？", " ").replace("，", " ").split() if term]

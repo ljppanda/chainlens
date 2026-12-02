@@ -35,11 +35,12 @@
 
 | 能力 | 实现 | 可验证方式 |
 |---|---|---|
-| 本体约束抽取 | `ontology/industry.ttl` + `shapes.ttl`，LLM 只能输出白名单类型 | 入库统计 `entities_dropped / relations_dropped` |
+| 本体约束抽取 | `industries/<industry>/ontology.ttl` + `shapes.ttl`，LLM 只能输出白名单类型 | 入库统计 `entities_dropped / relations_dropped` |
+| 行业可插拔 | 本体 + 种子实体 + 语料 + 评测集打成行业包，`INDUSTRY` 一键切换 | 内置锂电 / 光伏两个包，代码零改动 |
 | 图谱多跳 | Neo4j `MATCH p=(s)-[*1..2]-(t)`，NetworkX BFS 等价实现 | `/api/graph` 返回节点与边 |
 | 混合检索 | 实体链接 + 2 跳子图 + 向量召回 + 图感知重排 | 三组消融（见第 6 节） |
 | 多 Agent 编排 | LangGraph 状态图：并行检索、critic 循环、条件边 | SSE 逐节点推送 |
-| 权限体系 | User / Role / Permission + JWT + 审计 | 21 个单元测试 + 冒烟脚本 |
+| 权限体系 | User / Role / Permission + JWT + 审计 | 27 个单元测试 + 冒烟脚本 |
 | 可观测性 | JSON 日志 + X-Request-ID + Prometheus 指标 | `/metrics`、`/readyz` |
 | 稳定性 | 限流、图/向量故障降级、生产配置校验 | 降级指标 `chainlens_retrieval_degraded_total` |
 | 交付 | Alembic 迁移、多阶段镜像、GitHub Actions | `docker compose up -d --build` |
@@ -132,7 +133,23 @@ START → planner ─┬→ graph_scout ─┐
   - 图库连接失败 → 返回空图证据并在响应中标记 `degraded=["graph"]`，问答继续；
   - 所有降级都会打日志并累加 `chainlens_retrieval_degraded_total`。
 
-### 5.4 权限模型（Django auth 语义）
+### 5.4 行业知识包（换行业不重构）
+
+行业差异被收敛到 `industries/<industry>/`：本体、种子实体、语料、评测集四件套。
+代码只读包，不写死任何行业。
+
+| 换行业时 | 处理 |
+|---|---|
+| 抽取、检索、Agent、权限、可观测性 | **零改动** |
+| 本体 | 多数可复用通用供应链词汇；出现新概念才扩展（光伏包新增了 `Equipment` / `usesEquipment`） |
+| 种子实体、语料、评测集 | 必须换成新行业（数据工作，不是代码工作） |
+| 存储隔离 | 图节点主键 `(name, industry)`；向量集合 `chainlens_chunks_<namespace>` |
+
+内置 `lithium` 与 `photovoltaic` 两个包：光伏包只新增了 1 个类、1 个关系、61 个实体、
+1 篇语料和 4 题评测集，`INDUSTRY=photovoltaic` 即可问答。
+完整说明（数据从哪来、迁移、成本边界）见 [`docs/industry-packs.md`](docs/industry-packs.md)。
+
+### 5.5 权限模型（Django auth 语义）
 
 ```
 User ──< user_roles >── Role ──< role_permissions >── Permission
@@ -163,7 +180,7 @@ User ──< user_roles >── Role ──< role_permissions >── Permission
 - 初始化：启动时幂等创建权限、角色和默认管理员；
 - 审计：登录成功/失败、注册、改密、入库、问答、角色分配、禁用用户全部落库。
 
-### 5.5 可观测性与限流
+### 5.6 可观测性与限流
 
 - 每个请求生成或透传 `X-Request-ID`，日志、审计、错误响应可串联；
 - 访问日志为单行 JSON，`password/token/secret/api_key` 自动脱敏；
@@ -174,14 +191,14 @@ User ──< user_roles >── Role ──< role_permissions >── Permission
   - `chainlens_retrieval_degraded_total`
 - 限流：登录/注册按 IP，问答/入库按用户；Redis 固定窗口，Redis 故障自动退化为进程内计数并返回 `429 + Retry-After`。
 
-### 5.6 数据一致性
+### 5.7 数据一致性
 
 - **Neo4j**：`MERGE ... ON CREATE SET n.type`，避免重复入库时把种子实体类型覆盖成抽取类型；
 - **Milvus**：写入后 `flush` + `consistency_level="Strong"`，保证"写后即查"；
 - **MySQL**：审计写入失败不影响主流程，但会记日志；
 - **迁移**：schema 由 Alembic 管理，生产启动不执行 `create_all`。
 
-### 5.7 评测方法
+### 5.8 评测方法
 
 `scripts/evaluate.py` 对同一批问题跑三种检索模式，统一用 DeepSeek 打分：
 
@@ -195,7 +212,7 @@ User ──< user_roles >── Role ──< role_permissions >── Permission
 
 ## 6. 评测结果
 
-数据：8 题 golden set（1-hop / multi-hop / 3-hop / 政策 / 竞争），锂电语料 6 个 chunk + 2 个干扰文档，`DeepSeek-chat` judge。
+数据：`industries/lithium` 行业包，8 题 golden set（1-hop / multi-hop / 3-hop / 政策 / 竞争），锂电语料 6 个 chunk + 2 个干扰文档，`DeepSeek-chat` judge。
 
 | 模式 | 证据召回 | 实体召回 | 答案实体覆盖 | 引用有效性 | Faithfulness | Relevance | Correctness | 平均延迟 | P95 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -212,12 +229,18 @@ User ──< user_roles >── Role ──< role_permissions >── Permission
 
 完整报告与逐题明细见 [`docs/eval_report.md`](docs/eval_report.md)。
 
+行业包切换后的效果也有独立验证：光伏包 4 题 hybrid 评测为
+Faithfulness **0.912** / Relevance **0.912** / Correctness **0.887**，平均延迟 13.1 s，
+报告见 [`docs/eval_report_photovoltaic.md`](docs/eval_report_photovoltaic.md)。
+
 复现：
 
 ```bash
 python scripts/evaluate.py --modes hybrid,vector_only,graph_only
 # 只测检索指标、不调用 judge：
 python scripts/evaluate.py --modes hybrid --no-judge
+# 评测另一个行业（结果写到 data/eval/results/<industry>/，报告写到 docs/eval_report_<industry>.md）：
+python scripts/evaluate.py --industry photovoltaic --modes hybrid
 ```
 
 > 样本量较小，数字用于验证链路与消融方向，不代表生产效果。
@@ -250,11 +273,22 @@ docker compose ps           # mysql/redis/neo4j/milvus/etcd/minio/app 均应为 
 > - MinIO 官方镜像已下架，compose 使用社区镜像 `pgsty/minio`；
 > - 首次拉镜像约 2GB，Neo4j / Milvus 首次启动需要 30~90 秒。
 
-导入示例语料（会消耗 embedding token）：
+导入示例语料（会消耗 embedding token，默认锂电行业）：
 
 ```bash
-docker compose exec app python scripts/ingest_seed.py
+docker compose exec app python scripts/ingest_seed.py --industry lithium
+docker compose exec app python scripts/ingest_seed.py --industry photovoltaic
 ```
+
+切换行业只需改 `.env` 的 `INDUSTRY` 后重启 app：
+
+```bash
+# .env
+INDUSTRY=photovoltaic
+```
+
+图谱按 `(name, industry)` 隔离，向量集合按 `chainlens_chunks_<namespace>` 隔离，两个行业可在同一套
+MySQL / Neo4j / Milvus 中共存。新增行业见 [`docs/industry-packs.md`](docs/industry-packs.md)。
 
 全栈冒烟测试：
 
@@ -349,10 +383,10 @@ curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2" \
 ### 9.1 测试
 
 ```bash
-pytest -q          # 21 passed
+pytest -q          # 27 passed
 ```
 
-覆盖：本体校验、Agent 流程、RBAC（注册/登录/403/refresh/禁用）、密码策略与改密、限流、请求 ID、安全响应头、就绪探针、指标端点、评测指标函数。
+覆盖：本体校验与行业扩展、行业包隔离、Agent 流程、RBAC（注册/登录/403/refresh/禁用）、密码策略与改密、限流、请求 ID、安全响应头、就绪探针、指标端点、评测指标函数。
 
 ### 9.2 CI
 
@@ -388,6 +422,7 @@ chainlens/
 │  ├─ metrics.py             # Prometheus 指标注册表
 │  ├─ ratelimit.py           # Redis / 内存限流
 │  ├─ auth/                  # RBAC：用户/角色/权限/审计 + JWT
+│  ├─ industry.py            # 行业包解析（本体/种子/语料/评测集）
 │  ├─ ontology/loader.py     # OWL 解析、校验、抽取 schema
 │  ├─ store/
 │  │  ├─ graph.py            # GraphStore: NetworkX / Neo4j
@@ -400,13 +435,14 @@ chainlens/
 │  │  ├─ state.py            # AgentState
 │  │  └─ graph.py            # LangGraph 编排与节点
 │  └─ api/main.py            # FastAPI + SSE + 中间件 + 运维端点
-├─ ontology/                 # industry.ttl / shapes.ttl
+├─ industries/               # 行业知识包：本体 + 种子实体 + 语料 + 评测集
+│  ├─ lithium/               # 锂电（默认）
+│  └─ photovoltaic/          # 光伏
 ├─ data/
-│  ├─ seed/                  # 种子实体、示例语料（含干扰文档）
-│  └─ eval/                  # golden set 与评测结果
+│  └─ eval/results/          # 按行业存放的评测结果
 ├─ migrations/               # Alembic
-├─ scripts/                  # ingest / evaluate / smoke_test / ask
-├─ tests/                    # 21 个单元测试
+├─ scripts/                  # ingest / new_industry / backfill / evaluate / smoke_test / ask
+├─ tests/                    # 27 个单元测试
 ├─ docs/                     # 评测报告、路线图、运维手册
 ├─ Dockerfile
 ├─ docker-compose.yml
@@ -417,8 +453,8 @@ chainlens/
 
 ## 11. 已知限制与路线
 
-- 示例语料规模较小（112 节点 / 170 边），评测为演示规模，需扩到 30~50 题并人工复核；
-- 实体主键目前是 `name`，跨类型同名实体会被合并，生产建议改为 `(type, name)` 或稳定实体 ID；
+- 示例语料规模较小（锂电 119 节点 / 176 边，光伏 68 节点 / 121 边），评测为演示规模，需扩到 30~50 题并人工复核；
+- 实体主键目前是 `(name, industry)`，同一行业内跨类型同名实体会被合并，生产建议改为稳定实体 ID（股票代码 / 统一社会信用代码）；
 - RBAC 为单租户模型，未做组织隔离与行级数据权限；
 - JWT 无状态，暂不支持单 token 吊销；
 - 语义缓存为线性扫描演示实现，生产可换 RediSearch KNN；
@@ -433,6 +469,7 @@ chainlens/
 > **产业链多 Agent 情报分析平台**（Python / FastAPI / LangGraph / Neo4j / Milvus / MySQL）
 >
 > - 设计 OWL + SHACL 本体驱动的抽取-建图-检索链路，关系类型白名单 + domain/range 校验，抽取结果 0 条非法关系入库；
+> - 将本体、种子实体、语料、评测集抽象为可插拔"行业知识包"，内置锂电 / 光伏两套，`INDUSTRY` 一键切换，图按 `(name, industry)`、向量按集合后缀隔离，新增行业零代码改动；
 > - 基于 LangGraph 实现 6 Agent 编排（并行图/文检索、critic 循环、SSE 流式），8 题评测中混合检索相比纯向量 **Correctness 0.744 → 0.900、Relevance 0.787 → 0.925**；
 > - 实现 JWT + RBAC 权限体系（5 权限点 / 3 角色 / 审计日志）与 Redis 分布式限流，配套结构化日志、Prometheus 指标和就绪探针；
 > - 用 Alembic 管理数据库迁移，交付多阶段非 root 镜像与 GitHub Actions CI（lint + test + image build）。

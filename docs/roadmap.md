@@ -8,6 +8,8 @@
 - [x] 图/向量双通道混合检索（实体链接、2 跳子图、图感知重排、降级回退）
 - [x] LangGraph 六 Agent 编排（并行检索、critic 循环、SSE 逐节点推送）
 - [x] 双后端抽象：NetworkX/Neo4j、Chroma/Milvus、内存/Redis、SQLite/MySQL
+- [x] 行业知识包：本体 + 种子实体 + 语料 + 评测集四件套，`INDUSTRY` 一键切换，内置锂电 / 光伏两套，代码零改动
+- [x] 多行业隔离：图节点 `(name, industry)`、向量集合 `chainlens_chunks_<namespace>`、`documents.industry` 列
 
 ### 工程与安全
 
@@ -20,7 +22,7 @@
 - [x] Alembic 数据库迁移（初始版本 + 镜像启动自动升级）
 - [x] Dockerfile（多阶段、非 root、健康检查）+ compose 一键起 7 个服务
 - [x] GitHub Actions：ruff + pytest + docker build
-- [x] 21 个单元测试 + 全栈冒烟测试 + 真实 HTTP 验证
+- [x] 27 个单元测试 + 全栈冒烟测试 + 真实 HTTP 验证
 
 ### 评测
 
@@ -28,6 +30,7 @@
 - [x] 评测脚本：证据召回、上下文精确率、实体召回、答案实体覆盖、引用有效性、LLM-as-judge、延迟
 - [x] 消融实验：混合检索 / 仅向量 / 仅图谱
 - [x] 结果表与逐题明细（`docs/eval_report.md`）
+- [x] 光伏行业包独立评测集（4 题）与按行业输出报告（`docs/eval_report_photovoltaic.md`）
 
 ## 下一步
 

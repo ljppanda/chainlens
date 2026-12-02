@@ -34,8 +34,9 @@ class GraphStore(ABC):
 
 
 class NetworkXGraphStore(GraphStore):
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, industry: str = "") -> None:
         self.path = path
+        self.industry = industry
         self.graph = nx.MultiDiGraph()
         if path and path.exists():
             try:
@@ -45,6 +46,12 @@ class NetworkXGraphStore(GraphStore):
                     self.graph = loaded
             except Exception:
                 self.graph = nx.MultiDiGraph()
+
+    def _in_industry(self, name: str) -> bool:
+        """未打标的旧数据归入当前行业，避免升级后图谱突然变空。"""
+        if not self.industry:
+            return True
+        return self.graph.nodes[name].get("industry", self.industry) == self.industry
 
     def _persist(self) -> None:
         if not self.path:
@@ -58,14 +65,17 @@ class NetworkXGraphStore(GraphStore):
         for entity in entities:
             name = entity["name"]
             if self.graph.has_node(name):
-                self.graph.nodes[name]["description"] = entity.get("description") or self.graph.nodes[name].get(
-                    "description", ""
-                )
+                if not self._in_industry(name):
+                    continue
+                node = self.graph.nodes[name]
+                node["description"] = entity.get("description") or node.get("description", "")
+                node.setdefault("industry", self.industry)
                 continue
             self.graph.add_node(
                 name,
                 type=entity.get("type", "Unknown"),
                 description=entity.get("description", ""),
+                industry=self.industry,
             )
             added_nodes += 1
 
@@ -73,6 +83,8 @@ class NetworkXGraphStore(GraphStore):
         for relation in relations:
             head, tail, rel = relation["head"], relation["tail"], relation["relation"]
             if not (self.graph.has_node(head) and self.graph.has_node(tail)):
+                continue
+            if not (self._in_industry(head) and self._in_industry(tail)):
                 continue
             if not _REL_TYPE.match(rel):
                 continue
@@ -85,6 +97,7 @@ class NetworkXGraphStore(GraphStore):
                 relation=rel,
                 evidence=relation.get("evidence", ""),
                 confidence=float(relation.get("confidence", 0.0)),
+                industry=self.industry,
             )
             added_edges += 1
 
@@ -93,12 +106,12 @@ class NetworkXGraphStore(GraphStore):
         return {"entities_added": added_nodes, "relations_added": added_edges}
 
     def find_entities(self, text: str, limit: int = 8) -> list[str]:
-        hits = [name for name in self.graph.nodes if name in text]
+        hits = [name for name in self.graph.nodes if name in text and self._in_industry(name)]
         hits.sort(key=len, reverse=True)
         return hits[:limit]
 
     def search(self, names: list[str], hops: int = 2, limit: int = 80) -> dict[str, Any]:
-        seeds = [name for name in names if self.graph.has_node(name)]
+        seeds = [name for name in names if self.graph.has_node(name) and self._in_industry(name)]
         if not seeds:
             return {"seeds": [], "nodes": [], "edges": []}
 
@@ -111,10 +124,11 @@ class NetworkXGraphStore(GraphStore):
             next_frontier: list[str] = []
             for node in frontier:
                 for neighbor in list(self.graph.successors(node)) + list(self.graph.predecessors(node)):
-                    if neighbor not in visited:
-                        visited.add(neighbor)
-                        order.append(neighbor)
-                        next_frontier.append(neighbor)
+                    if neighbor in visited or not self._in_industry(neighbor):
+                        continue
+                    visited.add(neighbor)
+                    order.append(neighbor)
+                    next_frontier.append(neighbor)
             frontier = next_frontier
 
         nodes = order[:limit]
@@ -147,21 +161,28 @@ class NetworkXGraphStore(GraphStore):
 
     def stats(self) -> dict[str, Any]:
         types: dict[str, int] = {}
-        for _, data in self.graph.nodes(data=True):
+        nodes = 0
+        for name, data in self.graph.nodes(data=True):
+            if not self._in_industry(name):
+                continue
+            nodes += 1
             key = data.get("type", "Unknown")
             types[key] = types.get(key, 0) + 1
+        edges = sum(1 for head, tail in self.graph.edges() if self._in_industry(head) and self._in_industry(tail))
         return {
             "backend": "networkx",
-            "nodes": self.graph.number_of_nodes(),
-            "edges": self.graph.number_of_edges(),
+            "industry": self.industry,
+            "nodes": nodes,
+            "edges": edges,
             "types": types,
         }
 
 
 class Neo4jGraphStore(GraphStore):
-    def __init__(self, uri: str, user: str, password: str) -> None:
+    def __init__(self, uri: str, user: str, password: str, industry: str = "") -> None:
         from neo4j import GraphDatabase
 
+        self.industry = industry
         self.driver = GraphDatabase.driver(uri, auth=(user, password))
 
     def upsert(self, entities: list[dict], relations: list[dict]) -> dict[str, int]:
@@ -171,7 +192,7 @@ class Neo4jGraphStore(GraphStore):
             result = session.run(
                 """
                 UNWIND $rows AS row
-                MERGE (n:Entity {name: row.name})
+                MERGE (n:Entity {name: row.name, industry: $industry})
                 ON CREATE SET n.type = row.type,
                               n.description = coalesce(row.description, '')
                 ON MATCH SET n.description =
@@ -179,6 +200,7 @@ class Neo4jGraphStore(GraphStore):
                          THEN n.description ELSE row.description END
                 """,
                 rows=entities,
+                industry=self.industry,
             )
             added_nodes = result.consume().counters.nodes_created
 
@@ -188,16 +210,18 @@ class Neo4jGraphStore(GraphStore):
                     continue
                 result = session.run(
                     f"""
-                    MATCH (a:Entity {{name: $head}})
-                    MATCH (b:Entity {{name: $tail}})
+                    MATCH (a:Entity {{name: $head, industry: $industry}})
+                    MATCH (b:Entity {{name: $tail, industry: $industry}})
                     MERGE (a)-[r:`{rel}`]->(b)
                     SET r.evidence = $evidence,
-                        r.confidence = $confidence
+                        r.confidence = $confidence,
+                        r.industry = $industry
                     """,
                     head=relation["head"],
                     tail=relation["tail"],
                     evidence=relation.get("evidence", ""),
                     confidence=float(relation.get("confidence", 0.0)),
+                    industry=self.industry,
                 )
                 added_edges += result.consume().counters.relationships_created
 
@@ -207,7 +231,7 @@ class Neo4jGraphStore(GraphStore):
         with self.driver.session() as session:
             rows = session.run(
                 """
-                MATCH (n:Entity)
+                MATCH (n:Entity {industry: $industry})
                 WHERE $text CONTAINS n.name
                 RETURN n.name AS name
                 ORDER BY size(n.name) DESC
@@ -215,6 +239,7 @@ class Neo4jGraphStore(GraphStore):
                 """,
                 text=text,
                 limit=limit,
+                industry=self.industry,
             )
             return [row["name"] for row in rows]
 
@@ -226,19 +251,22 @@ class Neo4jGraphStore(GraphStore):
         with self.driver.session() as session:
             path_rows = session.run(
                 f"""
-                MATCH p = (s:Entity)-[*1..{max(1, hops)}]-(t:Entity)
+                MATCH p = (s:Entity {{industry: $industry}})-[*1..{max(1, hops)}]-
+                          (t:Entity {{industry: $industry}})
                 WHERE s.name IN $names
                 RETURN p
                 LIMIT $limit
                 """,
                 names=seeds,
+                industry=self.industry,
                 limit=limit,
             )
             paths = [row["p"] for row in path_rows]
 
             seed_rows = session.run(
-                "MATCH (n:Entity) WHERE n.name IN $names RETURN n",
+                "MATCH (n:Entity {industry: $industry}) WHERE n.name IN $names RETURN n",
                 names=seeds,
+                industry=self.industry,
             )
             seed_nodes = [row["n"] for row in seed_rows]
 
@@ -279,16 +307,33 @@ class Neo4jGraphStore(GraphStore):
 
     def stats(self) -> dict[str, Any]:
         with self.driver.session() as session:
-            nodes = session.run("MATCH (n:Entity) RETURN count(n) AS c").single()["c"]
-            edges = session.run("MATCH (:Entity)-[r]->(:Entity) RETURN count(r) AS c").single()["c"]
-            type_rows = session.run("MATCH (n:Entity) RETURN n.type AS type, count(*) AS c")
+            nodes = session.run(
+                "MATCH (n:Entity {industry: $industry}) RETURN count(n) AS c",
+                industry=self.industry,
+            ).single()["c"]
+            edges = session.run(
+                """
+                MATCH (:Entity {industry: $industry})-[r]->(:Entity {industry: $industry})
+                RETURN count(r) AS c
+                """,
+                industry=self.industry,
+            ).single()["c"]
+            type_rows = session.run(
+                "MATCH (n:Entity {industry: $industry}) RETURN n.type AS type, count(*) AS c",
+                industry=self.industry,
+            )
             types = {(row["type"] or "Unknown"): row["c"] for row in type_rows}
-        return {"backend": "neo4j", "nodes": nodes, "edges": edges, "types": types}
+        return {"backend": "neo4j", "industry": self.industry, "nodes": nodes, "edges": edges, "types": types}
 
 
 @lru_cache
 def get_graph_store() -> GraphStore:
     settings = get_settings()
     if settings.graph_backend.lower() == "neo4j":
-        return Neo4jGraphStore(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
-    return NetworkXGraphStore(BASE_DIR / ".data" / "graph.pkl")
+        return Neo4jGraphStore(
+            settings.neo4j_uri,
+            settings.neo4j_user,
+            settings.neo4j_password,
+            settings.namespace,
+        )
+    return NetworkXGraphStore(BASE_DIR / ".data" / f"graph_{settings.namespace}.pkl", settings.namespace)

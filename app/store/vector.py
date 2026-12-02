@@ -50,13 +50,13 @@ def _clean_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
 
 
 class ChromaVectorStore(VectorStore):
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, collection: str = "chainlens_chunks") -> None:
         import chromadb
 
         path.mkdir(parents=True, exist_ok=True)
         self.client = chromadb.PersistentClient(path=str(path))
         self.collection = self.client.get_or_create_collection(
-            name="chainlens_chunks",
+            name=collection,
             metadata={"hnsw:space": "cosine"},
         )
 
@@ -192,12 +192,12 @@ def get_vector_store() -> VectorStore:
         if settings.vector_backend.lower() == "milvus":
             return MilvusVectorStore(
                 settings.milvus_uri,
-                settings.milvus_collection,
+                settings.vector_collection,
                 settings.embedding_dim,
             )
         from ..config import resolve_path
 
-        return ChromaVectorStore(resolve_path(settings.chroma_dir))
+        return ChromaVectorStore(resolve_path(settings.chroma_dir), settings.vector_collection)
     except Exception as exc:  # 依赖缺失或服务不可用时降级，保证本地 demo 可启动
         logger.warning("向量库初始化失败（%s），已降级为内存向量库。", exc)
         return MemoryVectorStore()

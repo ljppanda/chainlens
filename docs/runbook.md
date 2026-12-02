@@ -28,7 +28,23 @@ alembic stamp head
 
 Docker 镜像的入口命令已经包含 `alembic upgrade head`，无需手工执行。
 
-## 3. 数据库变更流程
+## 3. 行业切换与知识包
+
+```bash
+# 查看当前行业
+curl http://localhost:8000/health   # 返回 industry.name / label
+
+# 新增行业骨架 → 补本体/实体/语料 → 入库
+python scripts/new_industry.py semiconductor --label "半导体"
+python scripts/ingest_seed.py --industry semiconductor
+```
+
+- 切换行业只改 `.env` 的 `INDUSTRY`（必要时加 `INDUSTRY_NAMESPACE`），重启 app 生效；
+- 图按 `(name, industry)` 存储，向量按 `chainlens_chunks_<namespace>` 分集合，互不影响；
+- 历史数据（无 `industry` 属性）用 `python scripts/backfill_industry.py --industry lithium` 打标；
+- 详细数据来源与成本边界见 [`industry-packs.md`](industry-packs.md)。
+
+## 4. 数据库变更流程
 
 1. 修改 `app/store/mysql.py` 或 `app/auth/models.py`；
 2. `alembic revision --autogenerate -m "描述"`；
@@ -36,7 +52,7 @@ Docker 镜像的入口命令已经包含 `alembic upgrade head`，无需手工�
 4. 在测试库执行 `alembic upgrade head`，跑 `pytest`；
 5. 合并后由发布流程执行升级。回滚使用 `alembic downgrade -1`。
 
-## 4. 健康检查与监控
+## 5. 健康检查与监控
 
 | 端点 | 用途 | 说明 |
 |---|---|---|
@@ -52,7 +68,7 @@ Docker 镜像的入口命令已经包含 `alembic upgrade head`，无需手工�
 - `chainlens_rate_limit_blocked_total` 突增（可能是攻击或配额不足）；
 - `chainlens_retrieval_degraded_total` > 0（图库/向量库异常）。
 
-## 5. 故障处理
+## 6. 故障处理
 
 | 现象 | 排查 | 处置 |
 |---|---|---|
@@ -62,7 +78,7 @@ Docker 镜像的入口命令已经包含 `alembic upgrade head`，无需手工�
 | 大量 429 | 查看限流指标与来源 IP | 调整 `RATE_LIMIT_*`，或在网关层加白名单 |
 | 启动失败且提示不安全配置 | `ENVIRONMENT=prod` 校验 | 替换 JWT_SECRET / ADMIN_PASSWORD / 关闭注册 |
 
-## 6. 备份与恢复
+## 7. 备份与恢复
 
 ```bash
 # MySQL
@@ -78,7 +94,7 @@ docker run --rm -v chainlens_milvus-data:/data -v "$PWD:/backup" alpine \
 
 恢复后执行 `alembic current` 确认 schema 版本，再启动应用。
 
-## 7. 容量与性能
+## 8. 容量与性能
 
 - LLM 调用是主要延迟来源（单次问答 4 次模型调用），优先做语义缓存与并发限流；
 - 图谱 2 跳子图默认上限 30 个节点，避免超级节点导致上下文爆炸；

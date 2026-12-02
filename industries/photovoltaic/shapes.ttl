@@ -1,0 +1,51 @@
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix cl:   <https://chainlens.dev/ontology#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+# 说明：
+# SHACL 形状用于校验"导出为 RDF 的知识子图"是否合规，
+# 同时也是 Neo4j 写入前的字段契约（必填项、取值域、基数）。
+# 运行校验：pyshacl -s ontology/shapes.ttl -df turtle <data.ttl>
+
+cl:CompanyShape a sh:NodeShape ;
+    sh:targetClass cl:Company ;
+    sh:property [
+        sh:path cl:name ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:message "企业必须有且只有一个名称" ;
+    ] ;
+    sh:property [
+        sh:path cl:stockCode ;
+        sh:maxCount 1 ;
+        sh:pattern "^[0-9]{6}(\\.[A-Z]{2})?$" ;
+        sh:message "股票代码格式应为 6 位数字（可带市场后缀）" ;
+    ] .
+
+cl:ProductShape a sh:NodeShape ;
+    sh:targetClass cl:Product ;
+    sh:property [
+        sh:path cl:name ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] .
+
+cl:SupplyShape a sh:NodeShape ;
+    sh:targetClass cl:Company ;
+    sh:property [
+        sh:path cl:supplies ;
+        sh:class cl:Company ;
+        sh:message "供应关系的对象必须是企业" ;
+    ] .
+
+cl:ConfidenceShape a sh:NodeShape ;
+    sh:targetSubjectsOf cl:confidence ;
+    sh:property [
+        sh:path cl:confidence ;
+        sh:datatype xsd:decimal ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 1 ;
+        sh:message "置信度必须在 0~1 之间" ;
+    ] .

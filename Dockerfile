@@ -37,7 +37,7 @@ COPY --from=builder /opt/venv /opt/venv
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
-COPY ontology ./ontology
+COPY industries ./industries
 COPY data ./data
 COPY scripts ./scripts
 

@@ -30,6 +30,12 @@ class Settings(BaseSettings):
 
     metrics_enabled: bool = True
 
+    # ---------- 行业知识包 ----------
+    # 一个行业 = 一套本体 + 种子实体 + 语料 + 评测集（industries/<industry>/）。
+    # 换行业只改这个变量，代码不需要动；图与向量库通过 namespace 做隔离。
+    industry: str = "lithium"
+    industry_namespace: str = ""  # 留空则使用 industry；用于 Neo4j 属性与向量集合后缀
+
     # LLM（任意 OpenAI 兼容服务）
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
@@ -60,8 +66,8 @@ class Settings(BaseSettings):
     # 业务库：默认 sqlite，生产切 MySQL
     database_url: str = "sqlite:///./.data/chainlens.db"
 
-    ontology_path: str = "ontology/industry.ttl"
-    seed_path: str = "data/seed/entities.json"
+    ontology_path: str = "industries/lithium/ontology.ttl"
+    seed_path: str = "industries/lithium/entities.json"
 
     cache_threshold: float = 0.92
 
@@ -74,6 +80,23 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "admin12345"
     password_min_length: int = 8
+
+    @property
+    def namespace(self) -> str:
+        """图/向量库隔离用的命名空间，只保留 ASCII 字母、数字与 -_。
+
+        Milvus/Chroma 的集合名与 Neo4j 属性值不接受中文等字符，因此统一归一化；
+        例如 INDUSTRY=Photovoltaic 与 INDUSTRY=photovoltaic 会落到同一个命名空间。
+        """
+        value = (self.industry_namespace or self.industry or "default").strip().lower()
+        cleaned = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_")) else "-" for ch in value)
+        cleaned = "-".join(part for part in cleaned.split("-") if part)
+        return cleaned or "default"
+
+    @property
+    def vector_collection(self) -> str:
+        """不同行业使用不同 collection，避免跨行业检索串味。"""
+        return f"{self.milvus_collection}_{self.namespace}"
 
 
 def resolve_path(value: str) -> Path:

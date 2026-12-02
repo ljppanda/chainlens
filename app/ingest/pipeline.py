@@ -5,14 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 
-from ..config import get_settings, resolve_path
+from ..config import get_settings
+from ..industry import get_industry_pack
 from ..llm import get_llm
 from ..ontology.loader import Ontology, get_ontology
 from ..store import mysql
 from ..store.graph import get_graph_store
 from ..store.vector import get_vector_store
 
-EXTRACTION_SYSTEM = """你是新能源汽车产业链的知识抽取引擎。
+EXTRACTION_SYSTEM = """你是{label}产业链的知识抽取引擎。
 你必须严格使用给定本体中的实体类型和关系类型，不允许创造新类型。
 只抽取文本中明确出现或可直接支持的事实；每条关系必须给出原文证据句。
 无法确定时宁可不抽取。只输出 JSON，不要输出任何解释。"""
@@ -35,6 +36,7 @@ def chunk_text(text: str, size: int = 400, overlap: int = 80) -> list[str]:
 
 def extract(text: str, ontology: Ontology) -> dict:
     llm = get_llm()
+    pack = get_industry_pack()
     user = f"""【本体】
 {ontology.prompt_summary()}
 
@@ -44,7 +46,7 @@ def extract(text: str, ontology: Ontology) -> dict:
 【待抽取文本】
 {text[:6000]}
 """
-    return llm.chat_json(EXTRACTION_SYSTEM, user)
+    return llm.chat_json(EXTRACTION_SYSTEM.format(label=pack.label), user)
 
 
 def validate_extraction(data: dict, ontology: Ontology) -> tuple[list[dict], list[dict], dict[str, int]]:
@@ -120,10 +122,11 @@ def validate_extraction(data: dict, ontology: Ontology) -> tuple[list[dict], lis
 
 def ingest_text(text: str, source: str = "manual", title: str = "", uri: str = "") -> dict:
     settings = get_settings()
+    pack = get_industry_pack()
     ontology = get_ontology()
     llm = get_llm()
 
-    doc_id = hashlib.sha1(f"{source}:{text}".encode()).hexdigest()[:16]
+    doc_id = hashlib.sha1(f"{pack.name}:{source}:{text}".encode()).hexdigest()[:16]
 
     raw = extract(text, ontology)
     entities, relations, stats = validate_extraction(raw, ontology)
@@ -139,6 +142,7 @@ def ingest_text(text: str, source: str = "manual", title: str = "", uri: str = "
                 "title": title or source,
                 "source": source,
                 "uri": uri,
+                "industry": pack.name,
                 "chunk_index": index,
             }
             for index in range(len(chunks))
@@ -150,13 +154,22 @@ def ingest_text(text: str, source: str = "manual", title: str = "", uri: str = "
             metadatas,
         )
         try:
-            mysql.save_document(doc_id, title or source, source, uri, doc_id, chunks)
+            mysql.save_document(
+                doc_id,
+                title or source,
+                source,
+                uri,
+                doc_id,
+                chunks,
+                industry=pack.name,
+            )
         except Exception:
             # 业务库不可用时不阻塞知识入库
             pass
 
     return {
         "doc_id": doc_id,
+        "industry": pack.name,
         "title": title or source,
         "chunks": len(chunks),
         "entities": len(entities),
@@ -170,8 +183,11 @@ def ingest_text(text: str, source: str = "manual", title: str = "", uri: str = "
 
 
 def load_seed_entities() -> dict:
-    path = resolve_path(get_settings().seed_path)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    """载入当前行业包的种子实体与关系。"""
+    pack = get_industry_pack()
+    if not pack.has_seed:
+        return {"entities_added": 0, "relations_added": 0}
+    data = json.loads(pack.seed_path.read_text(encoding="utf-8"))
     return get_graph_store().upsert(data.get("entities", []), data.get("relations", []))
 
 

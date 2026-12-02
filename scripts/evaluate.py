@@ -14,7 +14,7 @@
     python scripts/evaluate.py --no-judge
 
 结果按行业写入 data/eval/results/<industry>/<mode>.json，并汇总到
-docs/eval_report.md（锂电）或 docs/eval_report_<industry>.md。
+data/eval/reports/ 下的 markdown 报告（已被 .gitignore 忽略）。
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 RESULTS_ROOT = ROOT / "data" / "eval" / "results"
-REPORT_ROOT = ROOT / "docs"
+REPORT_ROOT = ROOT / "data" / "eval" / "reports"
 
 JUDGE_SYSTEM = """你是严格的 RAG 评测员。根据【问题】【参考答案】【模型报告】【证据】，给出三个 0~1 的分数：
 - faithfulness：报告中的每个事实是否都能在给定证据中找到支撑。出现证据之外的具体数字、交易、结论要扣分；标注 [S1] 但证据里没有对应内容的也要扣分。
@@ -373,7 +373,7 @@ def main() -> None:
     pack = get_industry_pack()
     golden_path = Path(args.golden) if args.golden else (pack.golden_path or ROOT / "data" / "eval" / "golden_set.json")
     results_dir = RESULTS_ROOT / pack.name
-    report_path = REPORT_ROOT / ("eval_report.md" if pack.name == "lithium" else f"eval_report_{pack.name}.md")
+    report_path = REPORT_ROOT / f"eval_report_{pack.name}.md"
 
     cases = json.loads(golden_path.read_text(encoding="utf-8"))
     if args.limit > 0:

@@ -6,7 +6,7 @@
     python scripts/ingest_seed.py --documents industries/lithium/documents/lithium-chain.md
     python scripts/ingest_seed.py --skip-documents      # 只导入种子实体
 
-换行业的完整流程见 docs/industry-packs.md。
+换行业的完整流程见 README 的“行业知识包”一节。
 """
 
 from __future__ import annotations

@@ -26,6 +26,7 @@ def run_to_dict(run: AgentRun, *, include_answer: bool = True) -> dict[str, Any]
     data: dict[str, Any] = {
         "id": run.id,
         "thread_id": run.thread_id,
+        "conversation_id": run.conversation_id,
         "request_id": run.request_id,
         "user_id": run.user_id,
         "username": run.username,

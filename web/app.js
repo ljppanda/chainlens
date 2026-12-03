@@ -28,6 +28,11 @@ const store = {
   meta: null,
   currentRunId: null,
   historyRunId: null,
+  historyConversationId: null,
+  conversationId: null,
+  conversationTitle: "",
+  conversationMessages: [],
+  conversations: [],
   runsOffset: 0,
   runsTotal: 0,
   streaming: false,
@@ -169,6 +174,13 @@ async function loadSession() {
   $("#user-chip").textContent = `${meta.user.username}${meta.user.is_superuser ? " · admin" : ""}`;
   $("#industry-pill").textContent = meta.industry.label || meta.industry.name;
   $("#version").textContent = `v${meta.version}`;
+
+  await loadConversations();
+  if (store.conversations.length) {
+    await openConversation(store.conversations[0].id);
+  } else {
+    newConversation();
+  }
 }
 
 function logout() {
@@ -186,6 +198,134 @@ function switchView(view) {
   $("#view-subtitle").textContent = subtitle;
   if (view === "history") loadRuns(true);
   if (view === "usage") loadUsage();
+}
+
+/* ---------------- 会话 ---------------- */
+
+function updateConversationHeader() {
+  $("#conversation-title").textContent = store.conversationTitle || "新会话";
+  $("#conversation-meta").textContent = store.conversationId
+    ? `${store.conversationMessages.length} 条消息 · 追问自动携带上下文`
+    : "开始提问即创建会话，后续追问自动携带上下文";
+}
+
+function renderThread() {
+  const card = $("#thread-card");
+  const thread = $("#thread");
+  if (!store.conversationMessages.length) {
+    card.classList.add("hidden");
+    thread.innerHTML = "";
+    updateConversationHeader();
+    return;
+  }
+  card.classList.remove("hidden");
+  $("#thread-meta").textContent = `${store.conversationMessages.length} 条消息`;
+  thread.innerHTML = store.conversationMessages
+    .map((message) => {
+      if (message.role === "user") {
+        return `<div class="msg user"><span class="msg-role">你</span><div class="bubble">${escapeHtml(
+          message.content,
+        )}</div></div>`;
+      }
+      return `<div class="msg assistant"><span class="msg-role">ChainLens</span><div class="bubble markdown">${renderMarkdown(
+        message.content,
+      )}</div></div>`;
+    })
+    .join("");
+  updateConversationHeader();
+  thread.scrollTop = thread.scrollHeight;
+}
+
+function renderConversationList() {
+  const list = $("#conversation-list");
+  if (!store.conversations.length) {
+    list.innerHTML = '<p class="empty">还没有会话，直接提问即可创建。</p>';
+    return;
+  }
+  list.innerHTML = store.conversations
+    .map(
+      (item) => `
+      <div class="conv-item${item.id === store.conversationId ? " active" : ""}" data-id="${item.id}" role="button" tabindex="0">
+        <span class="conv-name">${escapeHtml(item.title)}</span>
+        <span class="conv-sub">${formatTime(item.updated_at)} · ${item.message_count} 条</span>
+        <button class="conv-del" type="button" data-id="${item.id}" title="删除会话">×</button>
+      </div>`,
+    )
+    .join("");
+}
+
+async function loadConversations() {
+  try {
+    const response = await api("/api/conversations?limit=30");
+    const data = await response.json();
+    store.conversations = data.items;
+    renderConversationList();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function openConversation(conversationId) {
+  try {
+    const response = await api(`/api/conversations/${conversationId}`);
+    const data = await response.json();
+    store.conversationId = data.id;
+    store.conversationTitle = data.title;
+    store.conversationMessages = data.messages || [];
+    renderThread();
+    renderConversationList();
+    resetAnswer();
+    $("#timeline").innerHTML = '<li class="empty">历史会话已加载，继续提问会结合上面的对话。</li>';
+    const lastAssistant = [...store.conversationMessages].reverse().find((message) => message.role === "assistant");
+    if (lastAssistant && lastAssistant.content) {
+      store.currentRunId = lastAssistant.run_id || null;
+      $("#answer").innerHTML = renderMarkdown(lastAssistant.content);
+      $("#answer-meta").innerHTML = '<span class="chip">历史回答</span>';
+      $("#answer-card").classList.remove("hidden");
+      $("#feedback-state").textContent = lastAssistant.run_id ? "可评价最近一次回答" : "";
+    }
+    switchView("ask");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function newConversation() {
+  store.conversationId = null;
+  store.conversationTitle = "";
+  store.conversationMessages = [];
+  renderThread();
+  renderConversationList();
+  resetAnswer();
+  $("#timeline").innerHTML = '<li class="empty">新会话已就绪，直接提问即可。</li>';
+  $("#stream-state").className = "status idle";
+  $("#stream-state").textContent = "待命";
+}
+
+async function refreshActiveConversation() {
+  if (!store.conversationId) return;
+  try {
+    const response = await api(`/api/conversations/${store.conversationId}`);
+    const data = await response.json();
+    store.conversationTitle = data.title;
+    store.conversationMessages = data.messages || [];
+    renderThread();
+    renderConversationList();
+  } catch {
+    /* 刷新失败不阻断问答 */
+  }
+}
+
+async function deleteConversation(conversationId) {
+  if (!window.confirm("删除这个会话及其消息？")) return;
+  try {
+    await api(`/api/conversations/${conversationId}`, { method: "DELETE" });
+    if (store.conversationId === conversationId) newConversation();
+    await loadConversations();
+    toast("会话已删除");
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 /* ---------------- Markdown ---------------- */
@@ -375,6 +515,7 @@ async function ask(question) {
   const payload = {
     question,
     thread_id: newThreadId(),
+    conversation_id: store.conversationId,
     retrieval_mode: $("#mode").value,
     use_critic: $("#critic").checked,
   };
@@ -414,11 +555,21 @@ async function ask(question) {
       for (const frame of frames) {
         if (!frame.trim()) continue;
         const { event, data } = parseFrame(frame);
-        if (event === "start") continue;
+        if (event === "start") {
+          if (data.conversation_id) {
+            const isNew = !store.conversationId;
+            store.conversationId = data.conversation_id;
+            if (isNew) store.conversationTitle = truncate(question, 30);
+          }
+          store.conversationMessages.push({ role: "user", content: question, run_id: null });
+          renderThread();
+          continue;
+        }
         if (event === "done") {
           const meta = $("#stream-state");
           meta.className = "status ok";
           meta.textContent = "完成";
+          if (data.conversation_id) store.conversationId = data.conversation_id;
           store.currentRunId = data.run_id || null;
           $("#answer-meta").innerHTML = answerMeta(data);
           $("#answer-card").classList.remove("hidden");
@@ -435,6 +586,7 @@ async function ask(question) {
           meta.textContent = "失败";
           addStep("error", "运行失败", data.error || "未知错误");
           toast(data.error || "运行失败", true);
+          await refreshActiveConversation();
           continue;
         }
         if (!NODE_LABELS[event]) continue;
@@ -465,6 +617,8 @@ async function ask(question) {
       state.className = "status ok";
       state.textContent = "完成";
     }
+    await refreshActiveConversation();
+    if (store.conversationId) await loadConversations();
   }
 }
 
@@ -727,6 +881,8 @@ async function openRun(runId) {
     const response = await api(`/api/runs/${runId}`);
     const run = await response.json();
     store.historyRunId = run.id;
+    store.historyConversationId = run.conversation_id || null;
+    $("#open-conversation").classList.toggle("hidden", !run.conversation_id);
     $$(".run-item").forEach((item) => item.classList.toggle("active", item.dataset.id === String(run.id)));
     $("#history-question").textContent = run.question;
     $("#history-meta").innerHTML = answerMeta(run);
@@ -841,6 +997,36 @@ function bindEvents() {
   });
 
   $("#logout").addEventListener("click", logout);
+
+  $("#new-conversation").addEventListener("click", () => {
+    newConversation();
+    $("#question").focus();
+  });
+
+  $("#refresh-conversations").addEventListener("click", () => loadConversations());
+
+  $("#conversation-list").addEventListener("click", (event) => {
+    const remove = event.target.closest(".conv-del");
+    if (remove) {
+      event.stopPropagation();
+      deleteConversation(Number(remove.dataset.id));
+      return;
+    }
+    const item = event.target.closest(".conv-item");
+    if (item) openConversation(Number(item.dataset.id));
+  });
+
+  $("#conversation-list").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const item = event.target.closest(".conv-item");
+    if (!item) return;
+    event.preventDefault();
+    openConversation(Number(item.dataset.id));
+  });
+
+  $("#open-conversation").addEventListener("click", () => {
+    if (store.historyConversationId) openConversation(store.historyConversationId);
+  });
 
   $$(".nav-item").forEach((item) => {
     item.addEventListener("click", () => switchView(item.dataset.view));

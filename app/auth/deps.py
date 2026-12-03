@@ -44,6 +44,13 @@ def get_current_user(
     return user
 
 
+def can_view_all(user: User) -> bool:
+    """管理员或拥有审计权限的角色可以查看全部用户的数据。"""
+    if user.is_superuser:
+        return True
+    return any(perm.code == "admin:audit" for role in user.roles for perm in role.permissions)
+
+
 def require_permissions(*codes: str):
     """返回一个依赖，要求当前用户拥有全部指定权限；超级用户直接放行。"""
 

@@ -62,7 +62,7 @@
 
         <div class="sidebar-foot">
           <span class="pill" id="industry-pill">锂电</span>
-          <span class="muted" id="version">v0.4.0</span>
+          <span class="muted" id="version">v0.5.0</span>
         </div>
       </aside>
 
@@ -84,6 +84,15 @@
         <section id="view-ask" class="view">
           <div class="ask-grid">
             <div class="column">
+              <div class="conversation-bar">
+                <div class="conversation-title">
+                  <span class="conv-dot"></span>
+                  <strong id="conversation-title">新会话</strong>
+                  <span class="muted" id="conversation-meta">开始提问即创建会话，后续追问自动携带上下文</span>
+                </div>
+                <button id="new-conversation" class="btn ghost small" type="button">＋ 新建会话</button>
+              </div>
+
               <form id="ask-form" class="card composer">
                 <label class="sr-only" for="question">问题</label>
                 <textarea
@@ -113,6 +122,14 @@
                   <button class="btn primary" id="ask-btn" type="submit">开始分析</button>
                 </div>
               </form>
+
+              <div class="card hidden" id="thread-card">
+                <div class="card-head">
+                  <h3>对话记录</h3>
+                  <span id="thread-meta" class="muted"></span>
+                </div>
+                <div id="thread" class="thread"></div>
+              </div>
 
               <div class="card">
                 <div class="card-head">
@@ -150,14 +167,14 @@
                 </div>
                 <div class="legend" id="graph-legend"></div>
               </div>
-              <div class="card tips">
-                <h3>本轮迭代</h3>
-                <ul>
-                  <li>SSE 逐节点输出</li>
-                  <li>图 + 向量混合检索</li>
-                  <li>运行账本与成本统计</li>
-                  <li>用户反馈闭环</li>
-                </ul>
+              <div class="card sessions">
+                <div class="card-head">
+                  <h3>会话</h3>
+                  <button id="refresh-conversations" class="btn ghost small" type="button">刷新</button>
+                </div>
+                <div id="conversation-list" class="conv-list">
+                  <p class="empty">加载中…</p>
+                </div>
               </div>
             </aside>
           </div>
@@ -204,7 +221,10 @@
           <article class="card answer-card hidden" id="history-detail">
             <div class="card-head">
               <h3 id="history-question"></h3>
-              <div class="meta" id="history-meta"></div>
+              <div class="history-actions">
+                <button id="open-conversation" class="btn ghost small hidden" type="button">打开会话</button>
+                <div class="meta" id="history-meta"></div>
+              </div>
             </div>
             <div class="markdown" id="history-answer"></div>
             <div class="feedback" id="history-feedback">

@@ -74,6 +74,7 @@ class AgentRun(Base):
 
     id: Mapped[int] = mapped_column(_PK, primary_key=True, autoincrement=True)
     thread_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    conversation_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     request_id: Mapped[str] = mapped_column(String(64), default="")
     user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     username: Mapped[str] = mapped_column(String(64), default="")
@@ -94,6 +95,43 @@ class AgentRun(Base):
     feedback_note: Mapped[str] = mapped_column(String(1000), default="")
     error: Mapped[str] = mapped_column(String(1000), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class Conversation(Base):
+    """一次多轮会话。
+
+    一个会话 = 同一用户围绕同一主题的连续问答；标题在首轮由问题自动生成。
+    会话本身不保存 Agent 状态，历史消息在每次追问时按需加载并改写查询。
+    """
+
+    __tablename__ = "conversations"
+
+    id: Mapped[int] = mapped_column(_PK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    username: Mapped[str] = mapped_column(String(64), default="")
+    title: Mapped[str] = mapped_column(String(200), default="")
+    industry: Mapped[str] = mapped_column(String(64), default="", index=True)
+    message_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_question: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class ConversationMessage(Base):
+    """会话消息：assistant 消息通过 run_id 关联到运行账本。"""
+
+    __tablename__ = "conversation_messages"
+
+    id: Mapped[int] = mapped_column(_PK, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        index=True,
+    )
+    role: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text, default="")
+    run_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class EvalCase(Base):

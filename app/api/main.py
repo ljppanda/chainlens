@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from ..agents.contextualize import contextualize_question
 from ..agents.graph import extract_citations, get_agent
 from ..auth.deps import get_current_user, require_permissions
 from ..auth.models import User
@@ -46,10 +47,12 @@ from ..observability import (
 from ..ratelimit import user_rate_limit
 from ..retrieval.hybrid import link_entities
 from ..store.cache import get_cache
+from ..store.conversations import append_message, ensure_conversation, load_history
 from ..store.graph import get_graph_store
 from ..store.mysql import engine
 from ..store.runs import save_run
 from ..store.vector import get_vector_store
+from .conversations import router as conversations_router
 from .runs import router as runs_router
 
 settings = get_settings()
@@ -105,7 +108,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ChainLens API",
     description="Ontology 驱动的产业链多 Agent 情报分析平台（RBAC + 可观测性 + 限流）",
-    version="0.4.0",
+    version="0.5.0",
     lifespan=lifespan,
 )
 
@@ -190,6 +193,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(runs_router)
+app.include_router(conversations_router)
 
 # 内置 Web 控制台：静态资源与单页入口，无需额外前端构建
 WEB_DIR = Path(__file__).resolve().parents[2] / "web"
@@ -213,6 +217,7 @@ def _persist_run(**fields: Any) -> int | None:
 class AskRequest(BaseModel):
     question: str = Field(min_length=2)
     thread_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    conversation_id: int | None = None
     retrieval_mode: Literal["hybrid", "vector_only", "graph_only"] = "hybrid"
     use_critic: bool = True
 
@@ -414,8 +419,19 @@ def ask_sync(
     cache = get_cache()
     llm = get_llm()
     thread_id = payload.thread_id
+    conversation = ensure_conversation(
+        payload.conversation_id,
+        user_id=user.id,
+        username=user.username,
+        industry=get_industry_pack().name,
+        question=payload.question,
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+    conversation_id = conversation["id"]
     common = {
         "thread_id": thread_id,
+        "conversation_id": conversation_id,
         "request_id": current_request_id(),
         "user_id": user.id,
         "username": user.username,
@@ -424,9 +440,13 @@ def ask_sync(
     }
 
     with usage_scope() as usage:
+        history = load_history(conversation_id)
+        rewritten = contextualize_question(payload.question, history, llm)
+        append_message(conversation_id, "user", payload.question)
+
         query_vector: list[float] | None = None
         try:
-            query_vector = llm.embed_one(payload.question)
+            query_vector = llm.embed_one(rewritten)
         except Exception:
             query_vector = None
 
@@ -446,6 +466,7 @@ def ask_sync(
                     cost=usage.cost,
                     cached=True,
                 )
+                append_message(conversation_id, "assistant", cached, run_id=run_id)
                 log_audit(
                     user.id,
                     user.username,
@@ -456,8 +477,10 @@ def ask_sync(
                 )
                 return {
                     "thread_id": thread_id,
+                    "conversation_id": conversation_id,
                     "run_id": run_id,
                     "answer": cached,
+                    "rewritten_question": rewritten,
                     "cached": True,
                     "latency_ms": elapsed,
                     "tokens": usage.total_tokens,
@@ -467,14 +490,14 @@ def ask_sync(
         try:
             result = get_agent().invoke(
                 {
-                    "question": payload.question,
+                    "question": rewritten,
                     "retrieval_mode": payload.retrieval_mode,
                     "use_critic": payload.use_critic,
                 },
                 config={"configurable": {"thread_id": thread_id}},
             )
         except Exception as exc:
-            _persist_run(
+            error_run_id = _persist_run(
                 **common,
                 answer="",
                 status="error",
@@ -484,6 +507,12 @@ def ask_sync(
                 completion_tokens=usage.completion_tokens,
                 cost=usage.cost,
                 error=str(exc)[:1000],
+            )
+            append_message(
+                conversation_id,
+                "assistant",
+                f"本次运行失败：{str(exc)[:300]}",
+                run_id=error_run_id,
             )
             raise
 
@@ -506,13 +535,16 @@ def ask_sync(
             cost=usage.cost,
             cached=False,
         )
+        append_message(conversation_id, "assistant", answer, run_id=run_id)
 
         log_audit(user.id, user.username, "chat.ask", "question", payload.question[:120], _client_ip(request))
         return {
             "thread_id": thread_id,
+            "conversation_id": conversation_id,
             "run_id": run_id,
             "industry": get_industry_pack().name,
             "answer": answer,
+            "rewritten_question": rewritten,
             "cached": False,
             "rounds": result.get("rounds", 0),
             "citations": len(extract_citations(answer)),
@@ -534,11 +566,23 @@ async def ask(
     _: None = Depends(user_rate_limit("ask", settings.rate_limit_ask_per_minute, 60)),
 ) -> StreamingResponse:
     agent = get_agent()
+    llm = get_llm()
     config = {"configurable": {"thread_id": payload.thread_id}}
     user_id, username, ip = user.id, user.username, _client_ip(request)
     request_id = current_request_id()
+    conversation = ensure_conversation(
+        payload.conversation_id,
+        user_id=user_id,
+        username=username,
+        industry=get_industry_pack().name,
+        question=payload.question,
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+    conversation_id = conversation["id"]
     common = {
         "thread_id": payload.thread_id,
+        "conversation_id": conversation_id,
         "request_id": request_id,
         "user_id": user_id,
         "username": username,
@@ -548,13 +592,20 @@ async def ask(
 
     async def event_stream():
         started = time.perf_counter()
-        start_payload = {"thread_id": payload.thread_id, "request_id": request_id}
+        start_payload = {
+            "thread_id": payload.thread_id,
+            "conversation_id": conversation_id,
+            "request_id": request_id,
+        }
         yield f"event: start\ndata: {json.dumps(start_payload, ensure_ascii=False)}\n\n"
         with usage_scope() as usage:
             try:
+                history = load_history(conversation_id)
+                rewritten = contextualize_question(payload.question, history, llm)
+                append_message(conversation_id, "user", payload.question)
                 async for chunk in agent.astream(
                     {
-                        "question": payload.question,
+                        "question": rewritten,
                         "retrieval_mode": payload.retrieval_mode,
                         "use_critic": payload.use_critic,
                     },
@@ -581,10 +632,13 @@ async def ask(
                     completion_tokens=usage.completion_tokens,
                     cost=usage.cost,
                 )
+                append_message(conversation_id, "assistant", answer, run_id=run_id)
                 log_audit(user_id, username, "chat.ask_stream", "question", payload.question[:120], ip)
                 done_payload = {
                     "latency_ms": elapsed,
                     "run_id": run_id,
+                    "conversation_id": conversation_id,
+                    "rewritten_question": rewritten,
                     "rounds": values.get("rounds", 0),
                     "citations": len(extract_citations(answer)),
                     "tokens": usage.total_tokens,
@@ -596,7 +650,7 @@ async def ask(
                 yield f"event: done\ndata: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
             except Exception as exc:  # pragma: no cover - 运行时保护
                 elapsed = int((time.perf_counter() - started) * 1000)
-                _persist_run(
+                error_run_id = _persist_run(
                     **common,
                     answer="",
                     status="error",
@@ -606,6 +660,12 @@ async def ask(
                     completion_tokens=usage.completion_tokens,
                     cost=usage.cost,
                     error=str(exc)[:1000],
+                )
+                append_message(
+                    conversation_id,
+                    "assistant",
+                    f"本次运行失败：{str(exc)[:300]}",
+                    run_id=error_run_id,
                 )
                 logger.exception("SSE 问答失败", extra={"extra_fields": {"thread_id": payload.thread_id}})
                 yield f"event: error\ndata: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"

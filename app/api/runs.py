@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from ..auth.deps import require_permissions
+from ..auth.deps import can_view_all, require_permissions
 from ..auth.models import User
 from ..auth.service import log_audit
 from ..store.runs import get_run, list_runs, set_feedback, usage_summary
@@ -18,13 +18,6 @@ class FeedbackRequest(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 
-def _can_view_all(user: User) -> bool:
-    """管理员或拥有审计权限的角色可以查看全部用户的运行记录。"""
-    if user.is_superuser:
-        return True
-    return any(perm.code == "admin:audit" for role in user.roles for perm in role.permissions)
-
-
 @router.get("/runs")
 def runs(
     limit: int = Query(20, ge=1, le=100),
@@ -33,7 +26,7 @@ def runs(
     all_users: bool = Query(False, alias="all"),
     user: User = Depends(require_permissions("chat:ask")),
 ) -> dict:
-    include_all = bool(all_users and _can_view_all(user))
+    include_all = bool(all_users and can_view_all(user))
     return list_runs(
         user.id,
         include_all=include_all,
@@ -48,7 +41,7 @@ def run_detail(
     run_id: int,
     user: User = Depends(require_permissions("chat:ask")),
 ) -> dict:
-    data = get_run(run_id, user.id, include_all=_can_view_all(user))
+    data = get_run(run_id, user.id, include_all=can_view_all(user))
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="运行记录不存在")
     return data
@@ -65,7 +58,7 @@ def submit_feedback(
         user.id,
         rating=payload.rating,
         note=payload.note,
-        include_all=_can_view_all(user),
+        include_all=can_view_all(user),
     )
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="运行记录不存在")
@@ -79,5 +72,5 @@ def usage(
     all_users: bool = Query(False, alias="all"),
     user: User = Depends(require_permissions("chat:ask")),
 ) -> dict:
-    include_all = bool(all_users and _can_view_all(user))
+    include_all = bool(all_users and can_view_all(user))
     return usage_summary(user.id, include_all=include_all, days=days)

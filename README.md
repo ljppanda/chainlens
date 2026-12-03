@@ -4,7 +4,7 @@
 
 输入一个自然语言问题，系统自动完成 **查询规划 → 实体链接 → 图谱多跳 → 文档召回 → 多 Agent 分析/评审 → 带引用报告**。
 
-![tests](https://img.shields.io/badge/tests-31%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-34%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![stack](https://img.shields.io/badge/FastAPI-LangGraph%20%7C%20Neo4j%20%7C%20Milvus%20%7C%20MySQL-orange)
 
@@ -21,6 +21,7 @@
 - **本体约束抽取**：本体编译为 JSON Schema，LLM 只能输出白名单内的实体/关系；写入图库前再做一次 domain / range 与子类闭包校验。
 - **混合检索**：实体链接 + 2 跳子图 + 向量召回 + 图感知重排；图库或向量库故障时自动降级，不阻塞问答。
 - **LangGraph 多 Agent**：Planner / GraphScout / DocScout / Analyst / Critic / Writer，支持并行检索、critic 循环、条件边与 SSE 逐节点输出。
+- **多轮会话**：会话与消息落库；追问先结合最近几轮消息改写为可独立检索的问题，再进入 Agent 图，支持“那它的上游呢？”这类省略式提问。
 - **内置 Web 控制台**：登录、流式问答、Agent 轨迹、产业链子图、历史回放与用量看板；原生 JS + SVG，无前端构建步骤。
 - **运行账本**：每次问答落库，记录用户、行业、检索模式、耗时、token、成本与用户反馈，支撑成本核算与质量闭环。
 - **行业可插拔**：一个行业 = 一套本体 + 种子实体 + 语料 + 评测集，`INDUSTRY` 一键切换，代码零改动；内置锂电、光伏两个包。
@@ -145,6 +146,7 @@ curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2" \
 | 视图 | 能力 |
 |---|---|
 | 智能问答 | 选择混合 / 仅向量 / 仅图谱，SSE 实时展示六个 Agent 节点；报告支持引用高亮 |
+| 多轮会话 | 会话列表、切换与删除；追问自动携带上下文，历史运行可一键回到所属会话 |
 | 产业链子图 | 问答后自动加载命中实体的 2 跳子图，也可手动输入实体与跳数；原生 SVG 力导向布局 |
 | 运行历史 | 回放历史问答，查看耗时、token、成本、引用数与缓存命中 |
 | 用量账本 | 按日聚合问答次数、token、成本、平均延迟与满意度 |
@@ -164,7 +166,15 @@ GET  /api/runs                  # 当前用户历史（管理员可 all=true）
 GET  /api/runs/{id}             # 详情
 POST /api/runs/{id}/feedback    # rating: 1 / 0 / -1
 GET  /api/usage/summary?days=30 # 用量聚合
+
+GET    /api/conversations        # 会话列表
+POST   /api/conversations        # 新建会话
+GET    /api/conversations/{id}   # 会话详情与消息
+PATCH  /api/conversations/{id}   # 重命名
+DELETE /api/conversations/{id}   # 删除
 ```
+
+追问的上下文处理只在进入 Agent 图之前发生：`history → 查询改写 → 原有多 Agent 拓扑`。这样图结构、检索与评测逻辑保持不变，也避免把会话状态耦合进 LangGraph checkpointer。
 
 ## 评测
 
@@ -249,7 +259,7 @@ chainlens/
 │  ├─ retrieval/           # 实体链接、混合检索、重排、降级
 │  ├─ ingest/              # 抽取 → 校验 → 入图/入向量库
 │  ├─ ontology/            # OWL 解析、校验、抽取 schema
-│  ├─ store/               # Neo4j/NetworkX、Milvus/Chroma、MySQL、缓存
+│  ├─ store/               # Neo4j/NetworkX、Milvus/Chroma、MySQL、会话、缓存
 │  ├─ auth/                # RBAC、JWT、密码与审计
 │  └─ industry.py          # 行业包解析
 ├─ industries/
@@ -258,7 +268,7 @@ chainlens/
 ├─ migrations/             # Alembic
 ├─ scripts/                # ingest / new_industry / backfill / evaluate / ask / smoke_test
 ├─ web/                    # 内置控制台（HTML / CSS / 原生 JS）
-├─ tests/                  # 31 个单元测试
+├─ tests/                  # 34 个单元测试
 ├─ Dockerfile
 ├─ docker-compose.yml
 └─ pyproject.toml
@@ -267,7 +277,7 @@ chainlens/
 ## 开发
 
 ```bash
-pytest -q                 # 31 passed
+pytest -q                 # 34 passed
 ruff check .
 ruff format --check .
 ```

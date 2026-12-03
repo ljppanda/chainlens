@@ -84,6 +84,8 @@ class AgentRun(Base):
     retrieval_mode: Mapped[str] = mapped_column(String(32), default="hybrid")
     status: Mapped[str] = mapped_column(String(32), default="ok", index=True)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    first_token_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_per_second: Mapped[float | None] = mapped_column(Float, nullable=True)
     rounds: Mapped[int] = mapped_column(Integer, default=0)
     citations: Mapped[int] = mapped_column(Integer, default=0)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)

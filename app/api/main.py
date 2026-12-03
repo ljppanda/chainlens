@@ -108,7 +108,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ChainLens API",
     description="Ontology 驱动的产业链多 Agent 情报分析平台（RBAC + 可观测性 + 限流）",
-    version="0.6.0",
+    version="0.7.0",
     lifespan=lifespan,
 )
 
@@ -592,6 +592,7 @@ async def ask(
 
     async def event_stream():
         started = time.perf_counter()
+        first_token_ms: int | None = None
         start_payload = {
             "thread_id": payload.thread_id,
             "conversation_id": conversation_id,
@@ -615,6 +616,8 @@ async def ask(
                     if mode == "custom":
                         # Writer 节点的 token 增量，前端据此渐进式渲染报告
                         if isinstance(chunk, dict) and chunk.get("type") == "token":
+                            if first_token_ms is None:
+                                first_token_ms = int((time.perf_counter() - started) * 1000)
                             yield f"event: token\ndata: {json.dumps(chunk, ensure_ascii=False)}\n\n"
                         continue
                     for node, update in chunk.items():
@@ -624,12 +627,19 @@ async def ask(
                 state = agent.get_state(config)
                 values = state.values if state else {}
                 answer = values.get("final_report", "")
+                report_tokens = int(values.get("report_tokens", 0) or 0)
+                tokens_per_second = None
+                if first_token_ms is not None and report_tokens > 0:
+                    generation_seconds = max((elapsed - first_token_ms) / 1000, 0.001)
+                    tokens_per_second = round(report_tokens / generation_seconds, 1)
                 run_id = _persist_run(
                     **common,
                     answer=answer,
                     retrieval_mode=values.get("retrieval_mode", "hybrid"),
                     status="ok",
                     latency_ms=elapsed,
+                    first_token_ms=first_token_ms,
+                    tokens_per_second=tokens_per_second,
                     rounds=values.get("rounds", 0),
                     citations=len(extract_citations(answer)),
                     tokens=usage.total_tokens,
@@ -644,6 +654,8 @@ async def ask(
                     "run_id": run_id,
                     "conversation_id": conversation_id,
                     "rewritten_question": rewritten,
+                    "first_token_ms": first_token_ms,
+                    "tokens_per_second": tokens_per_second,
                     "rounds": values.get("rounds", 0),
                     "citations": len(extract_citations(answer)),
                     "tokens": usage.total_tokens,

@@ -178,8 +178,14 @@ def writer_node(state: AgentState) -> dict[str, Any]:
     # 非流式调用（invoke）时 writer 是 no-op，逻辑保持不变。
     writer = get_stream_writer()
     chunks: list[str] = []
+    report_tokens = 0
+
+    def _capture(tokens: int) -> None:
+        nonlocal report_tokens
+        report_tokens = tokens
+
     try:
-        for delta in llm.stream(WRITER_SYSTEM, user):
+        for delta in llm.stream(WRITER_SYSTEM, user, on_usage=_capture):
             chunks.append(delta)
             writer({"type": "token", "node": "writer", "content": delta})
     except Exception:  # noqa: BLE001 - 流式中断时回退为整段生成，保证报告完整
@@ -187,9 +193,10 @@ def writer_node(state: AgentState) -> dict[str, Any]:
     report = "".join(chunks).strip()
     if not report:
         report = llm.chat(WRITER_SYSTEM, user)
+        report_tokens = 0
     if not any(section in report for section in _REPORT_SECTIONS):
         report = "## 结论\n" + report
-    return {"final_report": report}
+    return {"final_report": report, "report_tokens": report_tokens}
 
 
 def route_after_critic(state: AgentState) -> str:

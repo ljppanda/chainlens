@@ -24,8 +24,10 @@ class FakeLLM:
 
         return json.loads(self.chat(system, user))
 
-    def stream(self, system: str, user: str, *, temperature: float | None = None):
+    def stream(self, system: str, user: str, *, temperature: float | None = None, on_usage=None):
         text = self.chat(system, user, temperature=temperature)
+        if on_usage is not None:
+            on_usage(max(1, len(text) // 2))
         for index in range(0, len(text), 12):
             yield text[index : index + 12]
 

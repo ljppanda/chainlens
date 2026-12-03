@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
@@ -181,11 +181,14 @@ class LLMClient:
         user: str,
         *,
         temperature: float | None = None,
+        on_usage: Callable[[int], None] | None = None,
     ) -> Iterator[str]:
         """流式对话：逐段产出增量文本，结束后统一记账。
 
         优先请求 `stream_options.include_usage`；部分 OpenAI 兼容服务不支持时
         自动去掉该参数重试，并用字符数估算 token，保证运行账本仍有数据。
+        `on_usage` 用于把本次调用的 completion token 回传给调用方，
+        计算报告生成吞吐（token/s）。
         """
         kwargs: dict[str, Any] = {
             "model": self.model,
@@ -239,6 +242,8 @@ class LLMClient:
                 prompt_tokens = prompt_tokens or _estimate_tokens(system, user)
                 completion_tokens = completion_tokens or _estimate_tokens(text)
                 total_tokens = prompt_tokens + completion_tokens
+            if on_usage is not None:
+                on_usage(completion_tokens)
             _record(
                 "chat",
                 self.model,

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import timedelta
 from typing import Any
 
@@ -20,6 +21,15 @@ _ANSWER_PREVIEW = 240
 
 def _iso(value) -> str:
     return value.isoformat() + "Z" if value else ""
+
+
+def _percentile(values: list[int], ratio: float) -> int:
+    """最近秩法计算分位数，空列表返回 0。"""
+    if not values:
+        return 0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, math.ceil(ratio * len(ordered)) - 1))
+    return int(ordered[index])
 
 
 def run_to_dict(run: AgentRun, *, include_answer: bool = True) -> dict[str, Any]:
@@ -35,6 +45,8 @@ def run_to_dict(run: AgentRun, *, include_answer: bool = True) -> dict[str, Any]
         "retrieval_mode": run.retrieval_mode,
         "status": run.status,
         "latency_ms": run.latency_ms,
+        "first_token_ms": run.first_token_ms,
+        "tokens_per_second": run.tokens_per_second,
         "rounds": run.rounds,
         "citations": run.citations,
         "prompt_tokens": run.prompt_tokens,
@@ -148,13 +160,20 @@ def usage_summary(user_id: int, *, include_all: bool = False, days: int = 30) ->
                 func.count(AgentRun.id),
                 func.coalesce(func.sum(AgentRun.tokens), 0),
                 func.coalesce(func.sum(AgentRun.cost), 0.0),
+                func.avg(AgentRun.first_token_ms),
             )
             .where(*conditions)
             .group_by(day)
             .order_by(day)
         ).all()
 
+        stream_rows = session.execute(
+            select(AgentRun.first_token_ms, AgentRun.tokens_per_second).where(*conditions)
+        ).all()
+
     runs, tokens, prompt_tokens, completion_tokens, cost, avg_latency, cache_hits, positive, negative = row
+    first_tokens = [int(item[0]) for item in stream_rows if item[0] is not None]
+    throughputs = [float(item[1]) for item in stream_rows if item[1] is not None]
     return {
         "days": days,
         "runs": int(runs or 0),
@@ -163,6 +182,10 @@ def usage_summary(user_id: int, *, include_all: bool = False, days: int = 30) ->
         "completion_tokens": int(completion_tokens or 0),
         "cost": round(float(cost or 0.0), 6),
         "avg_latency_ms": int(avg_latency or 0),
+        "avg_first_token_ms": int(sum(first_tokens) / len(first_tokens)) if first_tokens else 0,
+        "p50_first_token_ms": _percentile(first_tokens, 0.5),
+        "p95_first_token_ms": _percentile(first_tokens, 0.95),
+        "avg_tokens_per_second": round(sum(throughputs) / len(throughputs), 1) if throughputs else 0.0,
         "cache_hits": int(cache_hits or 0),
         "feedback_positive": int(positive or 0),
         "feedback_negative": int(negative or 0),
@@ -172,6 +195,7 @@ def usage_summary(user_id: int, *, include_all: bool = False, days: int = 30) ->
                 "runs": int(item[1] or 0),
                 "tokens": int(item[2] or 0),
                 "cost": round(float(item[3] or 0.0), 6),
+                "avg_first_token_ms": int(item[4] or 0),
             }
             for item in daily_rows
         ],

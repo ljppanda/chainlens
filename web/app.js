@@ -479,6 +479,8 @@ function stepSummary(node, update) {
 function answerMeta(data) {
   const chips = [];
   if (data.latency_ms !== undefined) chips.push(`<span class="chip">${(data.latency_ms / 1000).toFixed(1)} s</span>`);
+  if (data.first_token_ms) chips.push(`<span class="chip">首字 ${(data.first_token_ms / 1000).toFixed(1)} s</span>`);
+  if (data.tokens_per_second) chips.push(`<span class="chip">${data.tokens_per_second} tok/s</span>`);
   if (data.tokens) chips.push(`<span class="chip">${formatNumber(data.tokens)} tokens</span>`);
   if (data.cost !== undefined) chips.push(`<span class="chip">${formatCost(data.cost)}</span>`);
   if (data.rounds) chips.push(`<span class="chip">${data.rounds} 轮</span>`);
@@ -952,11 +954,15 @@ async function loadUsage() {
     const positive = data.feedback_positive;
     const negative = data.feedback_negative;
     const satisfaction = positive + negative ? Math.round((positive / (positive + negative)) * 100) : 0;
+    const ttft = data.p50_first_token_ms ? `${(data.p50_first_token_ms / 1000).toFixed(1)} s` : "—";
+    const ttftP95 = data.p95_first_token_ms ? `${(data.p95_first_token_ms / 1000).toFixed(1)} s` : "—";
+    const throughput = data.avg_tokens_per_second ? `${data.avg_tokens_per_second} tok/s` : "—";
     $("#usage-stats").innerHTML = `
       <div class="stat"><span>问答次数</span><strong>${formatNumber(data.runs)}</strong><small>缓存命中 ${formatNumber(data.cache_hits)} 次</small></div>
       <div class="stat"><span>Token 消耗</span><strong>${formatNumber(data.tokens)}</strong><small>输入 ${formatNumber(data.prompt_tokens)} / 输出 ${formatNumber(data.completion_tokens)}</small></div>
       <div class="stat"><span>预估成本</span><strong>${formatCost(data.cost)}</strong><small>按配置单价计算</small></div>
       <div class="stat"><span>平均延迟</span><strong>${(data.avg_latency_ms / 1000).toFixed(1)} s</strong><small>满意度 ${satisfaction}% · 👍 ${positive} / 👎 ${negative}</small></div>
+      <div class="stat"><span>流式体验</span><strong>首字 ${ttft}</strong><small>P95 ${ttftP95} · 生成 ${throughput}</small></div>
     `;
 
     const chart = $("#usage-chart");
@@ -988,12 +994,13 @@ async function loadUsage() {
           <td>${item.date}</td>
           <td class="num">${formatNumber(item.runs)}</td>
           <td class="num">${formatNumber(item.tokens)}</td>
+          <td class="num">${item.avg_first_token_ms ? `${(item.avg_first_token_ms / 1000).toFixed(1)} s` : "—"}</td>
           <td class="num">${formatCost(item.cost)}</td>
         </tr>`,
       )
       .join("");
     $("#usage-table").innerHTML = `<table>
-      <thead><tr><th>日期</th><th>问答</th><th>Token</th><th>成本</th></tr></thead>
+      <thead><tr><th>日期</th><th>问答</th><th>Token</th><th>首字</th><th>成本</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
   } catch (error) {

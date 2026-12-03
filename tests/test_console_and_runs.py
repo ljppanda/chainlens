@@ -31,8 +31,10 @@ class FakeLLM:
     def chat_json(self, system: str, user: str) -> dict:
         return json.loads(self.chat(system, user))
 
-    def stream(self, system: str, user: str, *, temperature: float | None = None):
+    def stream(self, system: str, user: str, *, temperature: float | None = None, on_usage=None):
         text = self.chat(system, user, temperature=temperature)
+        if on_usage is not None:
+            on_usage(max(1, len(text) // 2))
         for index in range(0, len(text), 10):
             yield text[index : index + 10]
 
@@ -207,5 +209,23 @@ def test_sse_streams_writer_tokens(fake_pipeline) -> None:
         assert "event: done" in text
         done_line = [line for line in text.splitlines() if line.startswith("data:")][-1]
         done_payload = json.loads(done_line[len("data:") :])
+        assert done_payload["first_token_ms"] > 0
+        assert done_payload["tokens_per_second"] > 0
         run = client.get(f"/api/runs/{done_payload['run_id']}", headers=headers).json()
         assert run["answer"].strip() == streamed.strip()
+        assert run["first_token_ms"] == done_payload["first_token_ms"]
+        assert run["tokens_per_second"] == done_payload["tokens_per_second"]
+
+        usage = client.get("/api/usage/summary?days=7", headers=headers).json()
+        assert usage["p50_first_token_ms"] > 0
+        assert usage["p95_first_token_ms"] >= usage["p50_first_token_ms"]
+        assert usage["avg_tokens_per_second"] > 0
+        assert any(item["avg_first_token_ms"] > 0 for item in usage["daily"])
+
+
+def test_percentile_helper() -> None:
+    from app.store.runs import _percentile
+
+    assert _percentile([], 0.5) == 0
+    assert _percentile([120, 80, 200, 160], 0.5) == 120
+    assert _percentile([120, 80, 200, 160], 0.95) == 200

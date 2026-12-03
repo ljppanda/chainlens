@@ -4,7 +4,7 @@
 
 输入一个自然语言问题，系统自动完成 **查询规划 → 实体链接 → 图谱多跳 → 文档召回 → 多 Agent 分析/评审 → 带引用报告**。
 
-![tests](https://img.shields.io/badge/tests-35%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-36%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![stack](https://img.shields.io/badge/FastAPI-LangGraph%20%7C%20Neo4j%20%7C%20Milvus%20%7C%20MySQL-orange)
 
@@ -26,8 +26,9 @@
 - **混合检索**：实体链接 + 2 跳子图 + 向量召回 + 图感知重排；图库或向量库故障时自动降级，不阻塞问答。
 - **LangGraph 多 Agent**：Planner / GraphScout / DocScout / Analyst / Critic / Writer，支持并行检索、critic 循环、条件边与 SSE 逐节点输出；Writer 报告通过 custom stream 按 token 增量推送，前端渐进式渲染。
 - **多轮会话**：会话与消息落库；追问先结合最近几轮消息改写为可独立检索的问题，再进入 Agent 图，支持“那它的上游呢？”这类省略式提问。
+- **流式可观测性**：记录首 token 延迟（TTFT）与报告生成吞吐，运行账本可回放，用量看板展示 P50 / P95 与每日趋势。
 - **内置 Web 控制台**：登录、流式问答、Agent 轨迹、产业链子图、历史回放与用量看板；原生 JS + SVG，无前端构建步骤。
-- **运行账本**：每次问答落库，记录用户、行业、检索模式、耗时、token、成本与用户反馈，支撑成本核算与质量闭环。
+- **运行账本**：每次问答落库，记录用户、行业、检索模式、耗时、首字延迟、生成吞吐、token、成本与用户反馈，支撑成本核算与质量闭环。
 - **行业可插拔**：一个行业 = 一套本体 + 种子实体 + 语料 + 评测集，`INDUSTRY` 一键切换，代码零改动；内置锂电、光伏两个包。
 - **权限与审计**：User / Role / Permission + JWT access/refresh + PBKDF2 + 审计日志，语义对齐 Django auth。
 - **可观测性**：JSON 日志、X-Request-ID 全链路透传、Prometheus 指标、`/healthz` `/readyz` `/metrics`。
@@ -152,8 +153,8 @@ curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2" \
 | 智能问答 | 选择混合 / 仅向量 / 仅图谱，SSE 实时展示六个 Agent 节点；Writer 报告逐 token 流式渲染，引用高亮 |
 | 多轮会话 | 会话列表、切换与删除；追问自动携带上下文，历史运行可一键回到所属会话 |
 | 产业链子图 | 问答后自动加载命中实体的 2 跳子图，也可手动输入实体与跳数；原生 SVG 力导向布局 |
-| 运行历史 | 回放历史问答，查看耗时、token、成本、引用数与缓存命中 |
-| 用量账本 | 按日聚合问答次数、token、成本、平均延迟与满意度 |
+| 运行历史 | 回放历史问答，查看耗时、首字延迟、生成吞吐、token、成本、引用数与缓存命中 |
+| 用量账本 | 按日聚合问答次数、token、成本、首字延迟与满意度，展示 TTFT P50 / P95 |
 
 SSE 事件依次为 `start` → 各 Agent 节点更新 → Writer 的 `token` 增量 → `done`（异常时为 `error`），前端据此先展示执行轨迹，再逐段渲染报告。
 
@@ -274,7 +275,7 @@ chainlens/
 ├─ migrations/             # Alembic
 ├─ scripts/                # ingest / new_industry / backfill / evaluate / ask / smoke_test
 ├─ web/                    # 内置控制台（HTML / CSS / 原生 JS）
-├─ tests/                  # 35 个单元测试
+├─ tests/                  # 36 个单元测试
 ├─ Dockerfile
 ├─ docker-compose.yml
 └─ pyproject.toml
@@ -283,7 +284,7 @@ chainlens/
 ## 开发
 
 ```bash
-pytest -q                 # 35 passed
+pytest -q                 # 36 passed
 ruff check .
 ruff format --check .
 ```

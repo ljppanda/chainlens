@@ -20,4 +20,5 @@ class AgentState(TypedDict, total=False):
     needs_revision: bool
     rounds: int
     final_report: str
+    report_tokens: int
     degraded: Annotated[list[str], operator.add]

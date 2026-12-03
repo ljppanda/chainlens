@@ -108,7 +108,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ChainLens API",
     description="Ontology 驱动的产业链多 Agent 情报分析平台（RBAC + 可观测性 + 限流）",
-    version="0.5.0",
+    version="0.6.0",
     lifespan=lifespan,
 )
 
@@ -603,15 +603,20 @@ async def ask(
                 history = load_history(conversation_id)
                 rewritten = contextualize_question(payload.question, history, llm)
                 append_message(conversation_id, "user", payload.question)
-                async for chunk in agent.astream(
+                async for mode, chunk in agent.astream(
                     {
                         "question": rewritten,
                         "retrieval_mode": payload.retrieval_mode,
                         "use_critic": payload.use_critic,
                     },
                     config=config,
-                    stream_mode="updates",
+                    stream_mode=["updates", "custom"],
                 ):
+                    if mode == "custom":
+                        # Writer 节点的 token 增量，前端据此渐进式渲染报告
+                        if isinstance(chunk, dict) and chunk.get("type") == "token":
+                            yield f"event: token\ndata: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                        continue
                     for node, update in chunk.items():
                         body = {"node": node, "update": update}
                         yield f"event: {node}\ndata: {json.dumps(body, ensure_ascii=False, default=str)}\n\n"

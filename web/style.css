@@ -750,6 +750,19 @@ textarea {
   animation: rise 0.24s ease;
 }
 
+#answer.streaming::after {
+  content: "▍";
+  margin-left: 2px;
+  color: var(--accent-2);
+  animation: caret-blink 1s steps(2, start) infinite;
+}
+
+@keyframes caret-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
 @keyframes rise {
   from {
     opacity: 0;

@@ -397,6 +397,7 @@ function renderMarkdown(text) {
 function resetAnswer() {
   store.currentRunId = null;
   $("#answer-card").classList.add("hidden");
+  $("#answer").classList.remove("streaming");
   $("#answer").innerHTML = "";
   $("#answer-meta").innerHTML = "";
   $("#feedback-state").textContent = "";
@@ -569,11 +570,13 @@ async function ask(question) {
           const meta = $("#stream-state");
           meta.className = "status ok";
           meta.textContent = "完成";
+          $("#answer").classList.remove("streaming");
           if (data.conversation_id) store.conversationId = data.conversation_id;
           store.currentRunId = data.run_id || null;
           $("#answer-meta").innerHTML = answerMeta(data);
           $("#answer-card").classList.remove("hidden");
           if (ctx.report) $("#answer").innerHTML = renderMarkdown(ctx.report);
+          if (ctx.steps.writer) ctx.steps.writer.classList.add("done");
           if (data.run_id) {
             $("#feedback-state").textContent = "已记录本次运行";
           }
@@ -584,9 +587,27 @@ async function ask(question) {
           const meta = $("#stream-state");
           meta.className = "status error";
           meta.textContent = "失败";
+          $("#answer").classList.remove("streaming");
           addStep("error", "运行失败", data.error || "未知错误");
           toast(data.error || "运行失败", true);
           await refreshActiveConversation();
+          continue;
+        }
+        if (event === "token") {
+          if (!data.content) continue;
+          ctx.report += data.content;
+          $("#answer-card").classList.remove("hidden");
+          $("#answer").classList.add("streaming");
+          if (!ctx.steps.writer) {
+            ctx.steps.writer = addStep("writer", NODE_LABELS.writer, "正在流式生成报告…", false);
+          }
+          updateStep(ctx.steps.writer, `已生成 ${ctx.report.length} 字`);
+          $("#answer-meta").innerHTML = '<span class="chip accent">流式生成中…</span>';
+          const now = Date.now();
+          if (now - (ctx.lastPaint || 0) > 120) {
+            ctx.lastPaint = now;
+            $("#answer").innerHTML = renderMarkdown(ctx.report);
+          }
           continue;
         }
         if (!NODE_LABELS[event]) continue;
@@ -597,7 +618,9 @@ async function ask(question) {
         if (event === "writer" && update.final_report) {
           ctx.report = update.final_report;
           $("#answer").innerHTML = renderMarkdown(ctx.report);
+          $("#answer").classList.remove("streaming");
           $("#answer-card").classList.remove("hidden");
+          if (ctx.steps.writer) ctx.steps.writer.classList.add("done");
         }
         if (ctx.steps[event]) {
           updateStep(ctx.steps[event], stepSummary(event, update));
@@ -612,6 +635,7 @@ async function ask(question) {
   } finally {
     const state = $("#stream-state");
     const terminal = state.classList.contains("ok") || state.classList.contains("error");
+    $("#answer").classList.remove("streaming");
     setStreaming(false);
     if (!terminal) {
       state.className = "status ok";

@@ -39,6 +39,11 @@ class FakeLLM:
     def chat_json(self, system: str, user: str) -> dict:
         return json.loads(self.chat(system, user))
 
+    def stream(self, system: str, user: str, *, temperature: float | None = None):
+        text = self.chat(system, user, temperature=temperature)
+        for index in range(0, len(text), 16):
+            yield text[index : index + 16]
+
     def embed_one(self, text: str) -> list[float]:
         return [0.001, float(len(text) % 13), 0.002, 0.003]
 

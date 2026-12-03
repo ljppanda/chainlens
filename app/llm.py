@@ -92,6 +92,12 @@ def _record(
         _accumulate(kind, tokens, prompt_tokens, completion_tokens)
 
 
+def _estimate_tokens(*texts: str) -> int:
+    """粗略估算 token 数，仅在服务端未返回 usage 时兜底。"""
+    chars = sum(len(text or "") for text in texts)
+    return max(1, chars // 2)
+
+
 def extract_json(text: str) -> dict[str, Any]:
     """从模型输出里提取 JSON，兼容 ```json 代码块与前后解释性文字。"""
     text = text.strip()
@@ -168,6 +174,80 @@ class LLMClient:
     def chat_json(self, system: str, user: str) -> dict[str, Any]:
         text = self.chat(system, user, json_mode=True)
         return extract_json(text)
+
+    def stream(
+        self,
+        system: str,
+        user: str,
+        *,
+        temperature: float | None = None,
+    ) -> Iterator[str]:
+        """流式对话：逐段产出增量文本，结束后统一记账。
+
+        优先请求 `stream_options.include_usage`；部分 OpenAI 兼容服务不支持时
+        自动去掉该参数重试，并用字符数估算 token，保证运行账本仍有数据。
+        """
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": self.temperature if temperature is None else temperature,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        started = time.perf_counter()
+        try:
+            try:
+                response = self._chat.chat.completions.create(**kwargs)
+            except Exception:
+                # 部分 OpenAI 兼容服务不支持 stream_options，降级为不返回 usage
+                kwargs.pop("stream_options", None)
+                response = self._chat.chat.completions.create(**kwargs)
+        except Exception:
+            _record("chat", self.model, started, status="error")
+            raise
+
+        pieces: list[str] = []
+        usage = None
+        completed = False
+        try:
+            for chunk in response:
+                usage = getattr(chunk, "usage", None) or usage
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                content = getattr(delta, "content", None) if delta else None
+                if content:
+                    pieces.append(content)
+                    yield content
+            completed = True
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - 关闭底层连接失败不影响已产出内容
+                    pass
+            text = "".join(pieces)
+            prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+            completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            total_tokens = int(getattr(usage, "total_tokens", 0) or 0)
+            if total_tokens == 0 and text:
+                prompt_tokens = prompt_tokens or _estimate_tokens(system, user)
+                completion_tokens = completion_tokens or _estimate_tokens(text)
+                total_tokens = prompt_tokens + completion_tokens
+            _record(
+                "chat",
+                self.model,
+                started,
+                total_tokens,
+                status="ok" if completed or text else "error",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []

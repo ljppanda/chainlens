@@ -19,6 +19,7 @@ from functools import lru_cache
 from typing import Any
 
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
 from ..llm import get_llm
@@ -173,7 +174,19 @@ def writer_node(state: AgentState) -> dict[str, Any]:
 【证据】
 {_evidence_block(state)}
 """
-    report = llm.chat(WRITER_SYSTEM, user)
+    # 通过 LangGraph 的 custom stream 逐段推送，前端可以边生成边渲染；
+    # 非流式调用（invoke）时 writer 是 no-op，逻辑保持不变。
+    writer = get_stream_writer()
+    chunks: list[str] = []
+    try:
+        for delta in llm.stream(WRITER_SYSTEM, user):
+            chunks.append(delta)
+            writer({"type": "token", "node": "writer", "content": delta})
+    except Exception:  # noqa: BLE001 - 流式中断时回退为整段生成，保证报告完整
+        chunks = []
+    report = "".join(chunks).strip()
+    if not report:
+        report = llm.chat(WRITER_SYSTEM, user)
     if not any(section in report for section in _REPORT_SECTIONS):
         report = "## 结论\n" + report
     return {"final_report": report}

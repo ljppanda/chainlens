@@ -31,6 +31,11 @@ class FakeLLM:
     def chat_json(self, system: str, user: str) -> dict:
         return json.loads(self.chat(system, user))
 
+    def stream(self, system: str, user: str, *, temperature: float | None = None):
+        text = self.chat(system, user, temperature=temperature)
+        for index in range(0, len(text), 10):
+            yield text[index : index + 10]
+
     def embed_one(self, text: str) -> list[float]:
         return [0.0] * 8
 
@@ -174,3 +179,33 @@ def test_sse_stream_persists_run(fake_pipeline) -> None:
         detail = client.get(f"/api/runs/{payload['run_id']}", headers=headers).json()
         assert detail["answer"].startswith("## 结论")
         assert detail["status"] == "ok"
+
+
+def test_sse_streams_writer_tokens(fake_pipeline) -> None:
+    """Writer 通过 custom stream 逐段输出，前端可渐进式渲染。"""
+    with TestClient(app) as client:
+        _, headers = _register_and_login(client)
+        with client.stream(
+            "POST",
+            "/api/ask",
+            json={"question": "宁德时代的上游是谁？", "retrieval_mode": "hybrid"},
+            headers=headers,
+        ) as response:
+            assert response.status_code == 200
+            text = "".join(response.iter_text())
+
+        token_frames = [frame for frame in text.split("\n\n") if frame.strip().startswith("event: token")]
+        assert len(token_frames) >= 2
+        payloads = [json.loads(frame.split("data: ", 1)[1]) for frame in token_frames]
+        assert all(item["type"] == "token" for item in payloads)
+        assert all(item["content"] for item in payloads)
+        streamed = "".join(item["content"] for item in payloads)
+        assert streamed.startswith("## 结论")
+
+        # done 之前节点事件仍然完整，且最终答案与流式拼接一致
+        assert "event: planner" in text
+        assert "event: done" in text
+        done_line = [line for line in text.splitlines() if line.startswith("data:")][-1]
+        done_payload = json.loads(done_line[len("data:") :])
+        run = client.get(f"/api/runs/{done_payload['run_id']}", headers=headers).json()
+        assert run["answer"].strip() == streamed.strip()

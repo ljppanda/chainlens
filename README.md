@@ -8,6 +8,10 @@
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![stack](https://img.shields.io/badge/FastAPI-LangGraph%20%7C%20Neo4j%20%7C%20Milvus%20%7C%20MySQL-orange)
 
+![ChainLens 控制台](docs/screenshot.png)
+
+<sub>内置控制台：多轮会话、流式问答与对话记录，无需前端构建步骤</sub>
+
 普通 RAG 只能回答“文档里写了什么”。ChainLens 把 OWL 本体同时用于 **抽取约束、建图校验、查询推理**，因此可以回答“谁供应谁、价格如何传导、影响哪些公司”。
 
 一个典型问题：

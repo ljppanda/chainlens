@@ -4,7 +4,7 @@
 
 输入一个自然语言问题，系统自动完成 **查询规划 → 实体链接 → 图谱多跳 → 文档召回 → 多 Agent 分析/评审 → 带引用报告**。
 
-![tests](https://img.shields.io/badge/tests-38%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-52%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![stack](https://img.shields.io/badge/FastAPI-LangGraph%20%7C%20Neo4j%20%7C%20Milvus%20%7C%20MySQL-orange)
 
@@ -28,13 +28,14 @@
 - **多轮会话**：会话与消息落库；追问先结合最近几轮消息改写为可独立检索的问题，再进入 Agent 图，支持“那它的上游呢？”这类省略式提问。
 - **长会话压缩与引用溯源**：旧消息滚动压缩成摘要（摘要点落库，失败自动回退）；报告中的 `[S1]` 可点击追溯到命中文档的标题、片段与相关度。
 - **流式可观测性**：记录首 token 延迟（TTFT）与报告生成吞吐，运行账本可回放，用量看板展示 P50 / P95 与每日趋势。
+- **评测回归门禁**：每个行业维护 golden set 与阈值基线，评测后可一键对比；质量指标跌破下限、延迟超上限或题目集漂移都会失败，CI 校验基线契约。
 - **内置 Web 控制台**：登录、流式问答、Agent 轨迹、产业链子图、历史回放与用量看板；原生 JS + SVG，无前端构建步骤。
 - **运行账本**：每次问答落库，记录用户、行业、检索模式、耗时、首字延迟、生成吞吐、token、成本与用户反馈，支撑成本核算与质量闭环。
 - **行业可插拔**：一个行业 = 一套本体 + 种子实体 + 语料 + 评测集，`INDUSTRY` 一键切换，代码零改动；内置锂电、光伏两个包。
 - **权限与审计**：User / Role / Permission + JWT access/refresh + PBKDF2 + 审计日志，语义对齐 Django auth。
 - **可观测性**：JSON 日志、X-Request-ID 全链路透传、Prometheus 指标、`/healthz` `/readyz` `/metrics`。
 - **双后端**：Neo4j / NetworkX、Milvus / Chroma、MySQL / SQLite、Redis / 进程内缓存，本地零依赖即可跑通。
-- **工程化交付**：Alembic 迁移、多阶段非 root 镜像、GitHub Actions（lint + test + image build）。
+- **工程化交付**：Alembic 迁移、多阶段非 root 镜像、GitHub Actions（lint + test + 评测契约 + image build）。
 
 ## 架构
 
@@ -211,6 +212,19 @@ python scripts/evaluate.py --industry photovoltaic --modes hybrid
 python scripts/evaluate.py --modes hybrid --no-judge   # 只测检索指标
 ```
 
+### 回归门禁
+
+每个行业包可维护 `eval_baseline.json`，记录题目集合与指标阈值（质量下限、延迟上限）。评测完成后可直接对比，发生回归时脚本返回非零退出码：
+
+```bash
+python scripts/evaluate.py --modes hybrid --gate             # 评测 + 门禁
+python scripts/eval_gate.py --tolerance 0.02                 # 对最近结果做门禁，允许小幅波动
+python scripts/eval_gate.py --contract                       # CI：只校验评测集与基线契约
+python scripts/eval_gate.py --update-baseline --notes "..."  # 人工确认质量提升后重建基线
+```
+
+质量指标取下限、延迟取上限；judge 指标标记为可选，`--strict` 时缺失也判失败。门禁逻辑是纯函数（`app/eval/gate.py`），本地脚本与 CI 共用；CI 不调用 LLM，只校验基线契约，避免评测成本与密钥依赖。
+
 > 样本量较小，数字用于验证链路与消融方向，不代表生产效果；judge 为 LLM 打分，存在波动。
 
 ## 行业知识包
@@ -222,7 +236,8 @@ industries/<industry>/
 ├─ shapes.ttl         # SHACL 约束
 ├─ entities.json      # 种子实体与关系
 ├─ documents/*.md     # 语料
-└─ golden_set.json    # 评测集
+├─ golden_set.json    # 评测集
+└─ eval_baseline.json # 评测回归基线
 ```
 
 知识只有两个来源：
@@ -247,9 +262,12 @@ docker compose up -d app
 
 ```bash
 python scripts/new_industry.py semiconductor --label "半导体"
-# 补 ontology.ttl / entities.json / documents/*.md
+# 补 ontology.ttl / entities.json / documents/*.md / golden_set.json
 python scripts/ingest_seed.py --industry semiconductor
 INDUSTRY=semiconductor python scripts/ask.py "光刻胶环节有哪些公司？"
+# 首次评测后建立回归基线
+python scripts/evaluate.py --industry semiconductor --modes hybrid
+python scripts/eval_gate.py --industry semiconductor --update-baseline
 ```
 
 隔离方式：
@@ -271,14 +289,15 @@ chainlens/
 │  ├─ ontology/            # OWL 解析、校验、抽取 schema
 │  ├─ store/               # Neo4j/NetworkX、Milvus/Chroma、MySQL、会话、缓存
 │  ├─ auth/                # RBAC、JWT、密码与审计
+│  ├─ eval/                # 评测门禁与基线契约
 │  └─ industry.py          # 行业包解析
 ├─ industries/
 │  ├─ lithium/             # 锂电（默认）
 │  └─ photovoltaic/        # 光伏
 ├─ migrations/             # Alembic
-├─ scripts/                # ingest / new_industry / backfill / evaluate / ask / smoke_test
+├─ scripts/                # ingest / new_industry / backfill / evaluate / eval_gate / ask / smoke_test
 ├─ web/                    # 内置控制台（HTML / CSS / 原生 JS）
-├─ tests/                  # 38 个单元测试
+├─ tests/                  # 52 个单元测试
 ├─ Dockerfile
 ├─ docker-compose.yml
 └─ pyproject.toml
@@ -287,12 +306,12 @@ chainlens/
 ## 开发
 
 ```bash
-pytest -q                 # 38 passed
+pytest -q                 # 52 passed
 ruff check .
 ruff format --check .
 ```
 
-CI 执行同样的 lint / test，并构建 Docker 镜像。
+CI 执行同样的 lint / test、评测基线契约校验，并构建 Docker 镜像。
 
 ## 生产说明
 

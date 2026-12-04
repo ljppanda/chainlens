@@ -34,6 +34,11 @@ jobs:
       - name: Unit tests
         run: pytest -q
 
+      - name: Eval baseline contract
+        run: |
+          python scripts/eval_gate.py --contract --industry lithium
+          python scripts/eval_gate.py --contract --industry photovoltaic
+
   docker:
     runs-on: ubuntu-latest
     needs: quality

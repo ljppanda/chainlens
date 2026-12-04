@@ -9,6 +9,7 @@
         entities.json      # 种子实体与关系
         documents/*.md     # 语料，入库时做本体约束抽取 + 向量化
         golden_set.json    # 评测集（可选）
+        eval_baseline.json # 评测回归基线（可选）
 
 换行业 = 新建一个目录并设置 INDUSTRY，不需要改业务代码。
 如果 `industries/<industry>/` 不存在，会回退到旧的 `ontology/` + `data/seed/`
@@ -34,6 +35,7 @@ class IndustryPack:
     seed_path: Path
     documents_dir: Path
     golden_path: Path | None
+    baseline_path: Path | None = None
     legacy: bool = False
 
     @property
@@ -65,6 +67,7 @@ def get_industry_pack() -> IndustryPack:
     if root.is_dir():
         meta = _read_meta(root)
         golden = root / "golden_set.json"
+        baseline = root / "eval_baseline.json"
         return IndustryPack(
             name=name,
             label=str(meta.get("label") or name),
@@ -73,9 +76,11 @@ def get_industry_pack() -> IndustryPack:
             seed_path=root / "entities.json",
             documents_dir=root / "documents",
             golden_path=golden if golden.exists() else None,
+            baseline_path=baseline if baseline.exists() else None,
         )
 
     legacy_golden = BASE_DIR / "data" / "eval" / "golden_set.json"
+    legacy_baseline = BASE_DIR / "data" / "eval" / "eval_baseline.json"
     return IndustryPack(
         name=name,
         label=str(settings.app_name),
@@ -84,6 +89,7 @@ def get_industry_pack() -> IndustryPack:
         seed_path=resolve_path(settings.seed_path),
         documents_dir=BASE_DIR / "data" / "seed" / "documents",
         golden_path=legacy_golden if legacy_golden.exists() else None,
+        baseline_path=legacy_baseline if legacy_baseline.exists() else None,
         legacy=True,
     )
 

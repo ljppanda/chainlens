@@ -11,7 +11,7 @@
         shapes.ttl
         entities.json     # 种子实体（先留空，后续人工/脚本补充）
         documents/README.md
-        golden_set.json   # 评测集（先留空）
+        golden_set.json   # 评测集（先留空，补题后用 evaluate + update-baseline 建立基线）
 """
 
 from __future__ import annotations
@@ -85,6 +85,9 @@ python scripts/ingest_seed.py --industry {name}
     print(f"  2) 往 {target.relative_to(ROOT)}/documents/ 放 1~3 篇语料")
     print(f"  3) python scripts/ingest_seed.py --industry {name}")
     print(f'  4) INDUSTRY={name} python scripts/ask.py "<问题>"')
+    print("  5) 补 golden_set.json 后跑评测并建立基线：")
+    print(f"     python scripts/evaluate.py --industry {name} --modes hybrid")
+    print(f"     python scripts/eval_gate.py --industry {name} --update-baseline")
 
 
 if __name__ == "__main__":

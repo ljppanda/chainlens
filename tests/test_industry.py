@@ -17,6 +17,7 @@ def test_lithium_pack_resolves() -> None:
     assert pack.ontology_path.exists()
     assert pack.seed_path.exists()
     assert pack.golden_path is not None and pack.golden_path.exists()
+    assert pack.baseline_path is not None and pack.baseline_path.exists()
     assert sorted(path.name for path in pack.documents_dir.glob("*.md"))
 
 

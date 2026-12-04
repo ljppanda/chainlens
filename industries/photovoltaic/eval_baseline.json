@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "industry": "photovoltaic",
+  "mode": "hybrid",
+  "samples": 4,
+  "case_ids": [
+    "pv01",
+    "pv02",
+    "pv03",
+    "pv04"
+  ],
+  "thresholds": {
+    "evidence_recall": {
+      "min": 0.97
+    },
+    "context_precision": {
+      "min": 0.303
+    },
+    "entity_recall": {
+      "min": 0.72
+    },
+    "answer_entity_coverage": {
+      "min": 0.97
+    },
+    "citation_validity": {
+      "min": 0.97
+    },
+    "faithfulness": {
+      "min": 0.845,
+      "optional": true
+    },
+    "relevance": {
+      "min": 0.795,
+      "optional": true
+    },
+    "correctness": {
+      "min": 0.757,
+      "optional": true
+    },
+    "latency_avg_ms": {
+      "max": 18386
+    },
+    "latency_p95_ms": {
+      "max": 30506
+    }
+  },
+  "generated_at": "2026-12-04T09:53:08",
+  "source": "data/eval/results/photovoltaic/hybrid.json",
+  "notes": "0.9.0 基线：4 题 hybrid，质量阈值=观测值-0.03，延迟上限放宽 30%"
+}

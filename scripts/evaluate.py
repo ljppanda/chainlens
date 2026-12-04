@@ -363,6 +363,10 @@ def main() -> None:
     parser.add_argument("--no-judge", action="store_true", help="跳过 LLM-as-judge")
     parser.add_argument("--industry", default="", help="覆盖 INDUSTRY（默认读取环境变量或 lithium）")
     parser.add_argument("--golden", default="", help="覆盖评测集路径")
+    parser.add_argument("--gate", action="store_true", help="评测完成后与行业基线比较，回归时退出码为 1")
+    parser.add_argument("--baseline", default="", help="覆盖基线路径（配合 --gate）")
+    parser.add_argument("--tolerance", type=float, default=0.0, help="门禁允许的指标波动")
+    parser.add_argument("--strict", action="store_true", help="门禁中可选指标缺失也判失败")
     args = parser.parse_args()
 
     if args.industry:
@@ -393,6 +397,39 @@ def main() -> None:
 
     build_report(results_dir, report_path, industry=pack.name)
     print(f"report -> {report_path.relative_to(ROOT)}", flush=True)
+
+    if args.gate:
+        if args.limit > 0:
+            print("[gate] 使用 --limit 时题目集不完整，跳过门禁", file=sys.stderr, flush=True)
+            return
+        from app.eval.gate import check_gate, format_gate, validate_baseline
+
+        baseline_path = Path(args.baseline) if args.baseline else pack.baseline_path
+        if not baseline_path or not baseline_path.exists():
+            print(f"[gate] 基线不存在：{baseline_path}，跳过门禁", file=sys.stderr, flush=True)
+            return
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        errors = validate_baseline(baseline, cases, pack.name)
+        if errors:
+            for error in errors:
+                print(f"[gate] 基线契约错误：{error}", file=sys.stderr, flush=True)
+            raise SystemExit(2)
+        gate_mode = baseline.get("mode", "hybrid")
+        gate_path = results_dir / f"{gate_mode}.json"
+        if not gate_path.exists():
+            print(f"[gate] 未找到 {gate_mode} 结果，跳过门禁", file=sys.stderr, flush=True)
+            return
+        run = json.loads(gate_path.read_text(encoding="utf-8"))
+        result = check_gate(
+            run.get("summary", {}),
+            run.get("records", []),
+            baseline,
+            tolerance=args.tolerance,
+            strict=args.strict,
+        )
+        print(format_gate(result), flush=True)
+        if not result["passed"]:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

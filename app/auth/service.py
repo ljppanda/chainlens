@@ -22,6 +22,7 @@ PERMISSIONS: dict[str, str] = {
     "chat:ask": "发起产业链问答",
     "graph:read": "查看图谱与实体",
     "ingest:write": "导入文档与知识入库",
+    "eval:view": "查看评测趋势与基线",
     "admin:user": "用户与角色管理",
     "admin:audit": "查看审计日志",
 }
@@ -32,8 +33,8 @@ ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "permissions": list(PERMISSIONS),
     },
     "analyst": {
-        "description": "分析师，可问答、查图、入库",
-        "permissions": ["chat:ask", "graph:read", "ingest:write"],
+        "description": "分析师，可问答、查图、入库、查看评测",
+        "permissions": ["chat:ask", "graph:read", "ingest:write", "eval:view"],
     },
     "viewer": {
         "description": "只读访客，只能问答与查图",
@@ -88,6 +89,12 @@ def bootstrap_rbac() -> dict[str, Any]:
                 role.permissions = [permission_map[code] for code in config["permissions"]]
                 db.add(role)
                 db.flush()
+            else:
+                # 新版本新增的系统权限要能补齐到已有角色，且不删除手工追加的权限
+                owned = {permission.code for permission in role.permissions}
+                for code in config["permissions"]:
+                    if code not in owned:
+                        role.permissions.append(permission_map[code])
             role_map[name] = role
 
         admin = db.scalar(select(User).where(User.username == settings.admin_username))

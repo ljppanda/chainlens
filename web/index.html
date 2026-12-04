@@ -58,11 +58,14 @@
           <button class="nav-item" data-view="usage">
             <span class="nav-icon">▤</span>用量账本
           </button>
+          <button class="nav-item" data-view="eval">
+            <span class="nav-icon">◔</span>评测趋势
+          </button>
         </nav>
 
         <div class="sidebar-foot">
           <span class="pill" id="industry-pill">锂电</span>
-          <span class="muted" id="version">v0.9.0</span>
+          <span class="muted" id="version">v0.10.0</span>
         </div>
       </aside>
 
@@ -251,6 +254,45 @@
           <div class="card">
             <div class="card-head"><h3>按日明细</h3></div>
             <div id="usage-table" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <!-- 评测趋势 -->
+        <section id="view-eval" class="view hidden">
+          <div class="stats" id="eval-stats"></div>
+          <div class="card">
+            <div class="card-head">
+              <h3>质量趋势</h3>
+              <div class="eval-controls">
+                <select id="eval-metric">
+                  <option value="correctness">Correctness</option>
+                  <option value="evidence_recall">证据召回</option>
+                  <option value="citation_validity">引用有效性</option>
+                  <option value="context_precision">上下文精确率</option>
+                  <option value="entity_recall">实体召回</option>
+                  <option value="answer_entity_coverage">答案实体覆盖</option>
+                  <option value="faithfulness">Faithfulness</option>
+                  <option value="relevance">Relevance</option>
+                </select>
+                <span class="muted">最近 20 次 · 虚线为基线阈值</span>
+              </div>
+            </div>
+            <div id="eval-chart" class="line-chart"></div>
+            <div id="eval-legend" class="legend"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>评测记录</h3>
+              <span class="muted">点击行查看门禁明细</span>
+            </div>
+            <div id="eval-table" class="table-wrap"></div>
+          </div>
+          <div class="card hidden" id="eval-detail-card">
+            <div class="card-head">
+              <h3>门禁明细</h3>
+              <span class="muted" id="eval-detail-meta"></span>
+            </div>
+            <div id="eval-detail" class="table-wrap"></div>
           </div>
         </section>
       </main>

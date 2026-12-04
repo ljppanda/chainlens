@@ -367,7 +367,11 @@ def main() -> None:
     parser.add_argument("--baseline", default="", help="覆盖基线路径（配合 --gate）")
     parser.add_argument("--tolerance", type=float, default=0.0, help="门禁允许的指标波动")
     parser.add_argument("--strict", action="store_true", help="门禁中可选指标缺失也判失败")
+    parser.add_argument("--persist", action="store_true", help="门禁结果写入评测趋势库（需配合 --gate）")
     args = parser.parse_args()
+
+    if args.persist and not args.gate:
+        print("[gate] --persist 需要配合 --gate 使用，已忽略", file=sys.stderr, flush=True)
 
     if args.industry:
         os.environ["INDUSTRY"] = args.industry
@@ -428,6 +432,23 @@ def main() -> None:
             strict=args.strict,
         )
         print(format_gate(result), flush=True)
+        if args.persist:
+            try:
+                from app.store.evals import save_eval_run
+
+                saved = save_eval_run(
+                    industry=pack.name,
+                    mode=result.get("mode") or gate_mode,
+                    samples=int(run.get("summary", {}).get("samples") or 0),
+                    metrics=run.get("summary", {}),
+                    thresholds=baseline.get("thresholds", {}),
+                    gate=result,
+                    passed=bool(result.get("passed")),
+                    source=gate_path.relative_to(ROOT).as_posix(),
+                )
+                print(f"[gate] 已写入评测趋势 #{saved['id']}", flush=True)
+            except Exception as exc:  # noqa: BLE001 - 趋势入库失败不应改变门禁结论
+                print(f"[gate] 写入评测趋势失败（不影响门禁）：{exc}", file=sys.stderr, flush=True)
         if not result["passed"]:
             raise SystemExit(1)
 

@@ -162,6 +162,30 @@ class EvalRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class EvalSuiteRun(Base):
+    """一次完整评测（一个行业 + 一种检索模式）的汇总记录。
+
+    与按题保存的 EvalRun 不同，这里保存的是门禁所需的全量指标与检查明细，
+    用于控制台趋势图与基线对比；metrics / thresholds / gate 均为 JSON 文本，
+    兼容 SQLite 与 MySQL。
+    """
+
+    __tablename__ = "eval_suite_runs"
+
+    id: Mapped[int] = mapped_column(_PK, primary_key=True, autoincrement=True)
+    industry: Mapped[str] = mapped_column(String(64), index=True)
+    mode: Mapped[str] = mapped_column(String(32), index=True)
+    samples: Mapped[int] = mapped_column(Integer, default=0)
+    metrics: Mapped[str] = mapped_column(Text, default="{}")
+    thresholds: Mapped[str] = mapped_column(Text, default="{}")
+    gate: Mapped[str] = mapped_column(Text, default="{}")
+    passed: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    source: Mapped[str] = mapped_column(String(255), default="")
+    notes: Mapped[str] = mapped_column(String(500), default="")
+    created_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
 def _database_url() -> str:
     url = get_settings().database_url
     if url.startswith("sqlite:///./"):

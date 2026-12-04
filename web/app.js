@@ -17,6 +17,7 @@ const VIEW_META = {
   graph: ["图谱探索", "实体链接 + 多跳子图，直接查看产业链关系"],
   history: ["运行历史", "每次问答的耗时、Token、成本与反馈"],
   usage: ["用量账本", "按日聚合的调用量与成本，用于容量与预算评估"],
+  eval: ["评测趋势", "golden set 指标随版本的变化，以及与行业基线的对比"],
 };
 
 const PALETTE = ["#5b8cff", "#22c3a6", "#f5a524", "#f06b9a", "#a78bfa", "#38bdf8", "#f97316", "#84cc16"];
@@ -36,6 +37,9 @@ const store = {
   conversations: [],
   runsOffset: 0,
   runsTotal: 0,
+  evalPoints: [],
+  evalMetric: "correctness",
+  evalDetailId: null,
   streaming: false,
 };
 
@@ -154,6 +158,14 @@ function showShell() {
   $("#shell").classList.remove("hidden");
 }
 
+function applyPermissions() {
+  const permissions = new Set(store.user?.permissions || []);
+  const canEval = Boolean(store.user?.is_superuser) || permissions.has("eval:view");
+  const nav = document.querySelector('.nav-item[data-view="eval"]');
+  if (nav) nav.classList.toggle("hidden", !canEval);
+  if (!canEval && !$("#view-eval").classList.contains("hidden")) switchView("ask");
+}
+
 async function login(username, password) {
   const body = new URLSearchParams({ username, password });
   const response = await fetch("/api/auth/login", {
@@ -172,6 +184,7 @@ async function loadSession() {
   const meta = await response.json();
   store.meta = meta;
   store.user = meta.user;
+  applyPermissions();
   $("#user-chip").textContent = `${meta.user.username}${meta.user.is_superuser ? " · admin" : ""}`;
   $("#industry-pill").textContent = meta.industry.label || meta.industry.name;
   $("#version").textContent = `v${meta.version}`;
@@ -199,6 +212,7 @@ function switchView(view) {
   $("#view-subtitle").textContent = subtitle;
   if (view === "history") loadRuns(true);
   if (view === "usage") loadUsage();
+  if (view === "eval") loadEval();
 }
 
 /* ---------------- 会话 ---------------- */
@@ -1068,6 +1082,236 @@ async function loadUsage() {
   }
 }
 
+/* ---------------- 评测趋势 ---------------- */
+
+const EVAL_METRICS = {
+  evidence_recall: "证据召回",
+  context_precision: "上下文精确率",
+  entity_recall: "实体召回",
+  answer_entity_coverage: "答案实体覆盖",
+  citation_validity: "引用有效性",
+  faithfulness: "Faithfulness",
+  relevance: "Relevance",
+  correctness: "Correctness",
+};
+
+function formatMetric(value) {
+  const number = Number(value);
+  return value === null || value === undefined || Number.isNaN(number) ? "—" : number.toFixed(3);
+}
+
+function formatThreshold(rule) {
+  if (!rule || typeof rule !== "object") return rule === null || rule === undefined ? "—" : String(rule);
+  const parts = [];
+  if (rule.min !== undefined && rule.min !== null) parts.push(`min ${Number(rule.min).toFixed(3)}`);
+  if (rule.max !== undefined && rule.max !== null) parts.push(`max ${formatNumber(rule.max)}`);
+  if (rule.optional) parts.push("可选");
+  return parts.join(" / ") || "—";
+}
+
+function evalAxisLabel(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const hour = String(date.getHours()).padStart(2, "0");
+  const minute = String(date.getMinutes()).padStart(2, "0");
+  return `${month}-${day} ${hour}:${minute}`;
+}
+
+async function loadEval() {
+  try {
+    const response = await api("/api/evals/trend?limit=20");
+    const data = await response.json();
+    store.evalPoints = data.points || [];
+    renderEvalStats();
+    renderEvalChart();
+    renderEvalTable();
+    if (store.evalDetailId) {
+      renderEvalDetail(store.evalDetailId);
+    } else {
+      $("#eval-detail-card").classList.add("hidden");
+    }
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function renderEvalStats() {
+  const points = store.evalPoints;
+  if (!points.length) {
+    $("#eval-stats").innerHTML = "";
+    return;
+  }
+  const latest = points[points.length - 1];
+  const metrics = latest.metrics || {};
+  const gateChip = latest.passed
+    ? '<span class="chip ok">门禁通过</span>'
+    : '<span class="chip danger">门禁未通过</span>';
+  $("#eval-stats").innerHTML = `
+    <div class="stat"><span>最新门禁</span><strong>${latest.passed ? "PASS" : "FAIL"}</strong><small>${gateChip} · ${latest.samples} 题 · ${formatTime(latest.created_at)}</small></div>
+    <div class="stat"><span>Correctness</span><strong>${formatMetric(metrics.correctness)}</strong><small>Faithfulness ${formatMetric(metrics.faithfulness)} · Relevance ${formatMetric(metrics.relevance)}</small></div>
+    <div class="stat"><span>证据召回</span><strong>${formatMetric(metrics.evidence_recall)}</strong><small>上下文精确率 ${formatMetric(metrics.context_precision)}</small></div>
+    <div class="stat"><span>引用有效性</span><strong>${formatMetric(metrics.citation_validity)}</strong><small>实体召回 ${formatMetric(metrics.entity_recall)}</small></div>
+    <div class="stat"><span>P95 延迟</span><strong>${metrics.latency_p95_ms ? `${(metrics.latency_p95_ms / 1000).toFixed(1)} s` : "—"}</strong><small>平均 ${metrics.latency_avg_ms ? `${(metrics.latency_avg_ms / 1000).toFixed(1)} s` : "—"} · 答案覆盖 ${formatMetric(metrics.answer_entity_coverage)}</small></div>
+  `;
+}
+
+function renderEvalChart() {
+  const container = $("#eval-chart");
+  const legend = $("#eval-legend");
+  container.innerHTML = "";
+  legend.innerHTML = "";
+  if (!store.evalPoints.length) {
+    container.innerHTML =
+      '<p class="empty">还没有评测记录。运行 <code>python scripts/evaluate.py --gate --persist</code> 后即可看到趋势。</p>';
+    return;
+  }
+  const metric = store.evalMetric;
+  const series = store.evalPoints
+    .map((item) => ({ item, value: Number(item.metrics?.[metric]) }))
+    .filter((point) => Number.isFinite(point.value));
+  if (!series.length) {
+    container.innerHTML = `<p class="empty">当前记录没有 ${EVAL_METRICS[metric] || metric} 指标（可能使用了 --no-judge）。</p>`;
+    return;
+  }
+
+  const width = 760;
+  const height = 280;
+  const pad = { left: 48, right: 20, top: 20, bottom: 38 };
+  const plotWidth = width - pad.left - pad.right;
+  const plotHeight = height - pad.top - pad.bottom;
+  const pointX = (index) => pad.left + (series.length === 1 ? plotWidth / 2 : (index / (series.length - 1)) * plotWidth);
+  const pointY = (value) => pad.top + (1 - Math.max(0, Math.min(1, value))) * plotHeight;
+  const svg = svgElement("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    role: "img",
+    "aria-label": `${EVAL_METRICS[metric] || metric}趋势`,
+  });
+
+  [0, 0.25, 0.5, 0.75, 1].forEach((value) => {
+    const y = pointY(value);
+    svg.append(svgElement("line", { x1: pad.left, x2: width - pad.right, y1: y, y2: y, class: "chart-grid" }));
+    const label = svgElement("text", { x: pad.left - 10, y: y + 4, class: "chart-axis", "text-anchor": "end" });
+    label.textContent = value.toFixed(2);
+    svg.append(label);
+  });
+
+  const latest = store.evalPoints[store.evalPoints.length - 1];
+  const rule = latest.thresholds?.[metric];
+  if (rule && rule.min !== undefined && rule.min !== null) {
+    const y = pointY(Number(rule.min));
+    svg.append(svgElement("line", { x1: pad.left, x2: width - pad.right, y1: y, y2: y, class: "chart-baseline" }));
+    const label = svgElement("text", {
+      x: width - pad.right,
+      y: y - 6,
+      class: "chart-baseline-label",
+      "text-anchor": "end",
+    });
+    label.textContent = `基线 ${Number(rule.min).toFixed(3)}`;
+    svg.append(label);
+  }
+
+  const path = series
+    .map((point, index) => `${index ? "L" : "M"}${pointX(index).toFixed(1)},${pointY(point.value).toFixed(1)}`)
+    .join(" ");
+  svg.append(svgElement("path", { d: path, class: "chart-line" }));
+
+  series.forEach((point, index) => {
+    const circle = svgElement("circle", {
+      cx: pointX(index),
+      cy: pointY(point.value),
+      r: 4.5,
+      class: `chart-point ${point.item.passed ? "pass" : "fail"}`,
+    });
+    const title = svgElement("title");
+    title.textContent = `#${point.item.id} · ${formatTime(point.item.created_at)} · ${point.value.toFixed(3)} · ${
+      point.item.passed ? "PASS" : "FAIL"
+    }`;
+    circle.append(title);
+    svg.append(circle);
+  });
+
+  const labelEvery = Math.max(1, Math.ceil(series.length / 6));
+  const drawn = new Set();
+  series.forEach((point, index) => {
+    if (index % labelEvery !== 0 && index !== series.length - 1) return;
+    if (drawn.has(index)) return;
+    drawn.add(index);
+    const label = svgElement("text", {
+      x: pointX(index),
+      y: height - 14,
+      class: "chart-axis",
+      "text-anchor": "middle",
+    });
+    label.textContent = evalAxisLabel(point.item.created_at);
+    svg.append(label);
+  });
+
+  container.append(svg);
+  legend.innerHTML = `
+    <span class="legend-item"><i class="dot"></i>${EVAL_METRICS[metric] || metric}</span>
+    <span class="legend-item"><i class="dash"></i>基线阈值</span>
+    <span class="legend-item"><i class="dot pass"></i>门禁通过</span>
+    <span class="legend-item"><i class="dot fail"></i>门禁未通过</span>
+  `;
+}
+
+function renderEvalTable() {
+  const points = store.evalPoints;
+  if (!points.length) {
+    $("#eval-table").innerHTML = '<p class="empty">暂无评测记录。</p>';
+    return;
+  }
+  const rows = [...points]
+    .reverse()
+    .map((item) => {
+      const metrics = item.metrics || {};
+      return `<tr class="clickable-row" data-id="${item.id}">
+        <td>#${item.id}</td>
+        <td>${formatTime(item.created_at)}</td>
+        <td>${escapeHtml(item.mode)}</td>
+        <td class="num">${item.samples}</td>
+        <td class="num">${formatMetric(metrics.evidence_recall)}</td>
+        <td class="num">${formatMetric(metrics.correctness)}</td>
+        <td class="num">${formatMetric(metrics.citation_validity)}</td>
+        <td>${item.passed ? '<span class="chip ok">PASS</span>' : '<span class="chip danger">FAIL</span>'}</td>
+        <td class="muted">${escapeHtml(truncate(item.notes || item.source || "", 36))}</td>
+      </tr>`;
+    })
+    .join("");
+  $("#eval-table").innerHTML = `<table>
+    <thead><tr><th>记录</th><th>时间</th><th>模式</th><th>题数</th><th>证据召回</th><th>Correctness</th><th>引用有效性</th><th>门禁</th><th>备注</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+function renderEvalDetail(evalId) {
+  const point = store.evalPoints.find((item) => item.id === evalId);
+  if (!point) return;
+  store.evalDetailId = evalId;
+  const checks = point.gate?.checks || [];
+  const rows = checks
+    .map((check) => {
+      const status = check.status === "pass" ? "PASS" : check.status === "fail" ? "FAIL" : "SKIP";
+      const chipClass = check.status === "pass" ? "ok" : check.status === "fail" ? "danger" : "";
+      return `<tr class="${check.status === "fail" ? "row-fail" : ""}">
+        <td>${escapeHtml(check.name)}</td>
+        <td class="num">${check.actual === null || check.actual === undefined ? "—" : escapeHtml(String(check.actual))}</td>
+        <td>${escapeHtml(formatThreshold(check.threshold))}</td>
+        <td><span class="chip ${chipClass}">${status}</span></td>
+        <td class="muted">${escapeHtml(check.detail || "")}</td>
+      </tr>`;
+    })
+    .join("");
+  $("#eval-detail-card").classList.remove("hidden");
+  $("#eval-detail-meta").textContent = `#${point.id} · ${formatTime(point.created_at)} · ${point.mode} · ${point.samples} 题`;
+  $("#eval-detail").innerHTML = `<table>
+    <thead><tr><th>检查项</th><th>实际</th><th>阈值</th><th>结果</th><th>说明</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5" class="empty">这条记录没有门禁明细。</td></tr>'}</tbody>
+  </table>${point.notes ? `<p class="muted eval-note">备注：${escapeHtml(point.notes)}</p>` : ""}`;
+}
+
 /* ---------------- 事件绑定 ---------------- */
 
 function bindEvents() {
@@ -1172,6 +1416,16 @@ function bindEvents() {
     if (!button) return;
     $$("#history-feedback [data-rating]").forEach((item) => item.classList.toggle("active", item === button));
     sendFeedback(store.historyRunId, Number(button.dataset.rating), $("#history-feedback-state"));
+  });
+
+  $("#eval-metric").addEventListener("change", (event) => {
+    store.evalMetric = event.target.value;
+    renderEvalChart();
+  });
+
+  $("#eval-table").addEventListener("click", (event) => {
+    const row = event.target.closest("tr[data-id]");
+    if (row) renderEvalDetail(Number(row.dataset.id));
   });
 }
 

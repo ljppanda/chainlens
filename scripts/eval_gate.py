@@ -55,6 +55,7 @@ def main() -> int:
     parser.add_argument("--tolerance", type=float, default=0.0, help="允许的指标波动，默认 0")
     parser.add_argument("--strict", action="store_true", help="可选指标缺失也判失败")
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+    parser.add_argument("--persist", action="store_true", help="把本次门禁结果写入评测趋势库")
     parser.add_argument("--contract", action="store_true", help="只校验评测集与基线契约，不比较结果")
     parser.add_argument("--update-baseline", action="store_true", help="用当前结果重建基线")
     parser.add_argument("--margin", type=float, default=0.02, help="重建基线时质量指标的下调幅度")
@@ -153,6 +154,27 @@ def main() -> int:
         tolerance=args.tolerance,
         strict=args.strict,
     )
+    if args.persist:
+        try:
+            from app.store.evals import save_eval_run
+
+            source = (
+                results_path.relative_to(ROOT).as_posix() if results_path.is_relative_to(ROOT) else str(results_path)
+            )
+            saved = save_eval_run(
+                industry=industry,
+                mode=result.get("mode") or mode,
+                samples=int(results.get("summary", {}).get("samples") or 0),
+                metrics=results.get("summary", {}),
+                thresholds=baseline.get("thresholds", {}),
+                gate=result,
+                passed=bool(result.get("passed")),
+                source=source,
+                notes=args.notes,
+            )
+            print(f"[eval-gate] 已写入评测趋势 #{saved['id']}", flush=True)
+        except Exception as exc:  # noqa: BLE001 - 趋势入库失败不应改变门禁结论
+            print(f"[eval-gate] 写入评测趋势失败（不影响门禁）：{exc}", file=sys.stderr)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:

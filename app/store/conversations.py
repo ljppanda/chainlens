@@ -18,7 +18,6 @@ from .mysql import Conversation, ConversationMessage, session_scope, utcnow
 
 _TITLE_LIMIT = 60
 _LAST_QUESTION_LIMIT = 500
-_HISTORY_LIMIT = 6
 _MESSAGE_LIMIT = 200
 
 
@@ -60,6 +59,7 @@ def conversation_to_dict(
         "updated_at": _iso(conversation.updated_at),
     }
     if messages is not None:
+        data["summary"] = conversation.summary or ""
         data["messages"] = [message_to_dict(item) for item in messages]
     return data
 
@@ -130,16 +130,48 @@ def append_message(
             conversation.last_question = (content or "")[:_LAST_QUESTION_LIMIT]
 
 
-def load_history(conversation_id: int, *, limit: int = _HISTORY_LIMIT) -> list[dict[str, str]]:
-    """按时间正序返回最近若干条消息，用于查询改写。"""
+def get_summary_state(conversation_id: int) -> tuple[str, int | None]:
+    """返回会话摘要与已压缩到的消息 id。"""
+    with session_scope() as session:
+        conversation = session.get(Conversation, conversation_id)
+        if conversation is None:
+            return "", None
+        return conversation.summary or "", conversation.summary_upto_id
+
+
+def save_summary(conversation_id: int, summary: str, upto_id: int) -> None:
+    with session_scope() as session:
+        conversation = session.get(Conversation, conversation_id)
+        if conversation is None:
+            return
+        conversation.summary = summary
+        conversation.summary_upto_id = upto_id
+        conversation.updated_at = utcnow()
+
+
+def load_messages_after(
+    conversation_id: int,
+    after_id: int | None = None,
+    *,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """按时间正序加载摘要点之后的消息，供记忆压缩与追问改写使用。"""
+    conditions = [ConversationMessage.conversation_id == conversation_id]
+    if after_id is not None:
+        conditions.append(ConversationMessage.id > after_id)
     with session_scope() as session:
         rows = session.scalars(
-            select(ConversationMessage)
-            .where(ConversationMessage.conversation_id == conversation_id)
-            .order_by(ConversationMessage.id.desc())
-            .limit(limit)
+            select(ConversationMessage).where(*conditions).order_by(ConversationMessage.id.asc()).limit(limit)
         ).all()
-        return [{"role": row.role, "content": row.content} for row in reversed(rows)]
+        return [
+            {
+                "id": row.id,
+                "role": row.role,
+                "content": row.content,
+                "run_id": row.run_id,
+            }
+            for row in rows
+        ]
 
 
 def list_conversations(

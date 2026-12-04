@@ -27,7 +27,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from ..agents.contextualize import contextualize_question
-from ..agents.graph import extract_citations, get_agent
+from ..agents.graph import build_citations, get_agent
+from ..agents.memory import build_conversation_context
 from ..auth.deps import get_current_user, require_permissions
 from ..auth.models import User
 from ..auth.router import admin_router
@@ -47,7 +48,7 @@ from ..observability import (
 from ..ratelimit import user_rate_limit
 from ..retrieval.hybrid import link_entities
 from ..store.cache import get_cache
-from ..store.conversations import append_message, ensure_conversation, load_history
+from ..store.conversations import append_message, ensure_conversation
 from ..store.graph import get_graph_store
 from ..store.mysql import engine
 from ..store.runs import save_run
@@ -108,7 +109,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ChainLens API",
     description="Ontology 驱动的产业链多 Agent 情报分析平台（RBAC + 可观测性 + 限流）",
-    version="0.7.0",
+    version="0.8.0",
     lifespan=lifespan,
 )
 
@@ -440,8 +441,13 @@ def ask_sync(
     }
 
     with usage_scope() as usage:
-        history = load_history(conversation_id)
-        rewritten = contextualize_question(payload.question, history, llm)
+        context = build_conversation_context(conversation_id, llm)
+        rewritten = contextualize_question(
+            payload.question,
+            context["history"],
+            llm,
+            summary=context["summary"],
+        )
         append_message(conversation_id, "user", payload.question)
 
         query_vector: list[float] | None = None
@@ -517,6 +523,7 @@ def ask_sync(
             raise
 
         answer = result.get("final_report", "")
+        sources = build_citations(answer, result.get("doc_evidence", []))
         if query_vector is not None and answer:
             cache.set(query_vector, answer)
 
@@ -528,7 +535,8 @@ def ask_sync(
             status="ok",
             latency_ms=elapsed,
             rounds=result.get("rounds", 0),
-            citations=len(extract_citations(answer)),
+            citations=len(sources),
+            sources=json.dumps(sources, ensure_ascii=False),
             tokens=usage.total_tokens,
             prompt_tokens=usage.prompt_tokens,
             completion_tokens=usage.completion_tokens,
@@ -547,7 +555,8 @@ def ask_sync(
             "rewritten_question": rewritten,
             "cached": False,
             "rounds": result.get("rounds", 0),
-            "citations": len(extract_citations(answer)),
+            "citations": len(sources),
+            "sources": sources,
             "seed_entities": result.get("seed_entities", []),
             "plan": result.get("plan", []),
             "critique": result.get("critique", ""),
@@ -601,8 +610,13 @@ async def ask(
         yield f"event: start\ndata: {json.dumps(start_payload, ensure_ascii=False)}\n\n"
         with usage_scope() as usage:
             try:
-                history = load_history(conversation_id)
-                rewritten = contextualize_question(payload.question, history, llm)
+                context = build_conversation_context(conversation_id, llm)
+                rewritten = contextualize_question(
+                    payload.question,
+                    context["history"],
+                    llm,
+                    summary=context["summary"],
+                )
                 append_message(conversation_id, "user", payload.question)
                 async for mode, chunk in agent.astream(
                     {
@@ -627,6 +641,7 @@ async def ask(
                 state = agent.get_state(config)
                 values = state.values if state else {}
                 answer = values.get("final_report", "")
+                sources = build_citations(answer, values.get("doc_evidence", []))
                 report_tokens = int(values.get("report_tokens", 0) or 0)
                 tokens_per_second = None
                 if first_token_ms is not None and report_tokens > 0:
@@ -641,7 +656,8 @@ async def ask(
                     first_token_ms=first_token_ms,
                     tokens_per_second=tokens_per_second,
                     rounds=values.get("rounds", 0),
-                    citations=len(extract_citations(answer)),
+                    citations=len(sources),
+                    sources=json.dumps(sources, ensure_ascii=False),
                     tokens=usage.total_tokens,
                     prompt_tokens=usage.prompt_tokens,
                     completion_tokens=usage.completion_tokens,
@@ -657,7 +673,8 @@ async def ask(
                     "first_token_ms": first_token_ms,
                     "tokens_per_second": tokens_per_second,
                     "rounds": values.get("rounds", 0),
-                    "citations": len(extract_citations(answer)),
+                    "citations": len(sources),
+                    "sources": sources,
                     "tokens": usage.total_tokens,
                     "prompt_tokens": usage.prompt_tokens,
                     "completion_tokens": usage.completion_tokens,

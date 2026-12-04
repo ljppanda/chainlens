@@ -32,6 +32,7 @@ const store = {
   conversationId: null,
   conversationTitle: "",
   conversationMessages: [],
+  conversationSummary: "",
   conversations: [],
   runsOffset: 0,
   runsTotal: 0,
@@ -204,8 +205,9 @@ function switchView(view) {
 
 function updateConversationHeader() {
   $("#conversation-title").textContent = store.conversationTitle || "新会话";
+  const compressed = store.conversationSummary ? " · 早期对话已压缩" : "";
   $("#conversation-meta").textContent = store.conversationId
-    ? `${store.conversationMessages.length} 条消息 · 追问自动携带上下文`
+    ? `${store.conversationMessages.length} 条消息${compressed} · 追问自动携带上下文`
     : "开始提问即创建会话，后续追问自动携带上下文";
 }
 
@@ -271,6 +273,7 @@ async function openConversation(conversationId) {
     const data = await response.json();
     store.conversationId = data.id;
     store.conversationTitle = data.title;
+    store.conversationSummary = data.summary || "";
     store.conversationMessages = data.messages || [];
     renderThread();
     renderConversationList();
@@ -283,6 +286,15 @@ async function openConversation(conversationId) {
       $("#answer-meta").innerHTML = '<span class="chip">历史回答</span>';
       $("#answer-card").classList.remove("hidden");
       $("#feedback-state").textContent = lastAssistant.run_id ? "可评价最近一次回答" : "";
+      if (lastAssistant.run_id) {
+        try {
+          const runResponse = await api(`/api/runs/${lastAssistant.run_id}`);
+          const run = await runResponse.json();
+          renderSources("#answer-sources", run.sources);
+        } catch {
+          /* 来源加载失败不影响会话回放 */
+        }
+      }
     }
     switchView("ask");
   } catch (error) {
@@ -293,6 +305,7 @@ async function openConversation(conversationId) {
 function newConversation() {
   store.conversationId = null;
   store.conversationTitle = "";
+  store.conversationSummary = "";
   store.conversationMessages = [];
   renderThread();
   renderConversationList();
@@ -308,6 +321,7 @@ async function refreshActiveConversation() {
     const response = await api(`/api/conversations/${store.conversationId}`);
     const data = await response.json();
     store.conversationTitle = data.title;
+    store.conversationSummary = data.summary || "";
     store.conversationMessages = data.messages || [];
     renderThread();
     renderConversationList();
@@ -341,7 +355,7 @@ function renderMarkdown(text) {
     value
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/\[S(\d+)\]/g, '<span class="cite">S$1</span>');
+      .replace(/\[S(\d+)\]/g, '<span class="cite" data-cite="S$1" title="查看引用来源">S$1</span>');
 
   const closeList = () => {
     if (inList) {
@@ -394,11 +408,55 @@ function renderMarkdown(text) {
 
 /* ---------------- 问答 ---------------- */
 
+function renderSources(selector, sources) {
+  const box = $(selector);
+  if (!box) return;
+  if (!Array.isArray(sources) || !sources.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  const prefix = selector.replace(/^#/, "");
+  box.classList.remove("hidden");
+  box.innerHTML = `
+    <div class="sources-head">引用来源<span class="muted">${sources.length} 条</span></div>
+    ${sources
+      .map(
+        (item) => `
+      <div class="source" id="${prefix}-${item.label}">
+        <span class="source-label">${escapeHtml(item.label || "")}</span>
+        <div class="source-body">
+          <div class="source-title">${escapeHtml(item.title || "未知来源")}</div>
+          <p>${escapeHtml(item.snippet || "")}</p>
+        </div>
+        ${
+          /^https?:/i.test(item.source || "")
+            ? `<a class="source-link" href="${escapeHtml(item.source)}" target="_blank" rel="noopener">原文</a>`
+            : ""
+        }
+      </div>`,
+      )
+      .join("")}`;
+}
+
+function focusCitation(sourcesSelector, label) {
+  if (!label) return;
+  const target = document.getElementById(`${sourcesSelector.replace(/^#/, "")}-${label}`);
+  if (!target) {
+    toast("这条引用没有来源记录", true);
+    return;
+  }
+  target.classList.add("flash");
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  setTimeout(() => target.classList.remove("flash"), 1600);
+}
+
 function resetAnswer() {
   store.currentRunId = null;
   $("#answer-card").classList.add("hidden");
   $("#answer").classList.remove("streaming");
   $("#answer").innerHTML = "";
+  renderSources("#answer-sources", []);
   $("#answer-meta").innerHTML = "";
   $("#feedback-state").textContent = "";
   $$("#feedback [data-rating]").forEach((button) => button.classList.remove("active"));
@@ -578,6 +636,7 @@ async function ask(question) {
           $("#answer-meta").innerHTML = answerMeta(data);
           $("#answer-card").classList.remove("hidden");
           if (ctx.report) $("#answer").innerHTML = renderMarkdown(ctx.report);
+          renderSources("#answer-sources", data.sources);
           if (ctx.steps.writer) ctx.steps.writer.classList.add("done");
           if (data.run_id) {
             $("#feedback-state").textContent = "已记录本次运行";
@@ -915,6 +974,7 @@ async function openRun(runId) {
     $("#history-answer").innerHTML = run.answer
       ? renderMarkdown(run.answer)
       : `<p class="muted">${escapeHtml(run.error || "本次运行没有生成答案。")}</p>`;
+    renderSources("#history-sources", run.sources);
     $("#history-feedback-state").textContent =
       run.feedback > 0 ? "已标记为有用" : run.feedback < 0 ? "已标记为无用" : "尚未评价";
     $$("#history-feedback [data-rating]").forEach((button) => {
@@ -1028,6 +1088,14 @@ function bindEvents() {
   });
 
   $("#logout").addEventListener("click", logout);
+
+  ["#answer", "#history-answer"].forEach((selector) => {
+    $(selector).addEventListener("click", (event) => {
+      const cite = event.target.closest(".cite");
+      if (!cite) return;
+      focusCitation(selector === "#answer" ? "#answer-sources" : "#history-sources", cite.dataset.cite);
+    });
+  });
 
   $("#new-conversation").addEventListener("click", () => {
     newConversation();

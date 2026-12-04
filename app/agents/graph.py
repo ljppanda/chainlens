@@ -35,6 +35,7 @@ from .state import AgentState
 
 MAX_ROUNDS = 2
 MAX_EVIDENCE_CHARS = 6000
+MAX_CITATION_DOCS = 12
 
 PLANNER_SYSTEM = """你是产业链投研任务的规划器。
 给定用户问题，拆解为 2-4 个递进的子问题，围绕：分析对象、传导路径、影响结果、证据缺口。
@@ -87,7 +88,7 @@ def _merge_graph_contexts(contexts: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _evidence_block(state: AgentState) -> str:
     graph_text = format_graph_context(_merge_graph_contexts(state.get("graph_evidence", [])))
-    doc_text = format_doc_context(state.get("doc_evidence", [])[-12:])
+    doc_text = format_doc_context(state.get("doc_evidence", [])[-MAX_CITATION_DOCS:])
     return _truncate(f"【图谱证据】\n{graph_text}\n\n【文档证据】\n{doc_text}")
 
 
@@ -263,3 +264,34 @@ def run_agent(
 
 def extract_citations(report: str) -> list[str]:
     return sorted(set(re.findall(r"\[S\d+\]", report)))
+
+
+def build_citations(report: str, doc_evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把报告中的 [S1] 映射回文档证据，供前端做引用溯源。
+
+    编号口径必须与 Writer 看到的证据一致：doc_evidence 的最后 MAX_CITATION_DOCS 条，
+    从 S1 开始编号。越界编号（模型编造）直接丢弃。
+    """
+    docs = doc_evidence[-MAX_CITATION_DOCS:]
+    citations: list[dict[str, Any]] = []
+    for raw_label in extract_citations(report):
+        label = raw_label.strip("[]")
+        try:
+            index = int(label[1:]) - 1
+        except ValueError:  # pragma: no cover - 正则已保证是数字
+            continue
+        if not 0 <= index < len(docs):
+            continue
+        doc = docs[index]
+        metadata = doc.get("metadata") or {}
+        citations.append(
+            {
+                "label": label,
+                "title": str(metadata.get("title") or "未知来源"),
+                "snippet": str(doc.get("text") or "")[:300],
+                "score": round(float(doc.get("score") or 0.0), 3),
+                "doc_id": str(doc.get("id") or metadata.get("id") or ""),
+                "source": str(metadata.get("source") or metadata.get("url") or ""),
+            }
+        )
+    return citations

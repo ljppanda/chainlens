@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import timedelta
 from typing import Any
@@ -30,6 +31,17 @@ def _percentile(values: list[int], ratio: float) -> int:
     ordered = sorted(values)
     index = min(len(ordered) - 1, max(0, math.ceil(ratio * len(ordered)) - 1))
     return int(ordered[index])
+
+
+def _parse_sources(raw: str | None) -> list[dict[str, Any]]:
+    """解析运行记录里的引用来源 JSON，损坏或旧数据返回空列表。"""
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return []
+    return data if isinstance(data, list) else []
 
 
 def run_to_dict(run: AgentRun, *, include_answer: bool = True) -> dict[str, Any]:
@@ -61,6 +73,7 @@ def run_to_dict(run: AgentRun, *, include_answer: bool = True) -> dict[str, Any]
     }
     if include_answer:
         data["answer"] = run.answer
+        data["sources"] = _parse_sources(run.sources)
     else:
         data["answer_preview"] = run.answer[:_ANSWER_PREVIEW]
     return data

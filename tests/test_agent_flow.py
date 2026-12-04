@@ -74,3 +74,17 @@ def test_checkpoint_resume(fake_agent) -> None:
     fake_agent.invoke({"question": "宁德时代的上游是谁？"}, config=config)
     state = fake_agent.get_state(config)
     assert state.values["final_report"]
+
+
+def test_build_citations_maps_labels() -> None:
+    from app.agents.graph import build_citations
+
+    docs = [
+        {"id": "d1", "text": "容百科技是正极材料供应商。", "metadata": {"title": "demo"}, "score": 0.9},
+        {"id": "d2", "text": "另一条证据。", "metadata": {"title": "doc-2"}, "score": 0.5},
+    ]
+    citations = build_citations("结论 [S2]，编造的引用 [S9] 应被丢弃。", docs)
+    assert [item["label"] for item in citations] == ["S2"]
+    assert citations[0]["title"] == "doc-2"
+    assert citations[0]["doc_id"] == "d2"
+    assert citations[0]["snippet"] == "另一条证据。"

@@ -19,8 +19,12 @@ class FakeLLM:
     def __init__(self) -> None:
         self.rewrite_prompts: list[str] = []
         self.planner_prompts: list[str] = []
+        self.summary_prompts: list[str] = []
 
     def chat(self, system: str, user: str, **kwargs) -> str:
+        if "记忆压缩器" in system:
+            self.summary_prompts.append(user)
+            return "用户关注宁德时代及其上游供应商。"
         if "改写器" in system:
             self.rewrite_prompts.append(user)
             return "宁德时代的上游供应商有哪些？"
@@ -170,6 +174,36 @@ def test_multi_turn_conversation_and_rewrite(fake_pipeline) -> None:
         )
         assert renamed.status_code == 200
         assert renamed.json()["title"] == "宁德时代上游梳理"
+
+
+def test_long_conversation_uses_rolling_summary(fake_pipeline) -> None:
+    """消息超过阈值后压缩旧对话，后续改写同时携带摘要与最近消息。"""
+    with TestClient(app) as client:
+        headers = _register_and_login(client)
+        conversation_id = None
+        for turn in range(6):
+            payload: dict = {"question": f"第 {turn + 1} 轮：宁德时代的上游是谁？"}
+            if conversation_id:
+                payload["conversation_id"] = conversation_id
+            body = client.post("/api/ask/sync", json=payload, headers=headers).json()
+            conversation_id = body["conversation_id"]
+
+        # 6 轮 = 12 条消息，尚未触发压缩
+        assert fake_pipeline.summary_prompts == []
+
+        seventh = client.post(
+            "/api/ask/sync",
+            json={"question": "那它的下游呢？", "conversation_id": conversation_id},
+            headers=headers,
+        ).json()
+        assert seventh["conversation_id"] == conversation_id
+        assert fake_pipeline.summary_prompts
+        assert "【历史摘要】" in fake_pipeline.rewrite_prompts[-1]
+        assert "宁德时代及其上游" in fake_pipeline.rewrite_prompts[-1]
+
+        detail = client.get(f"/api/conversations/{conversation_id}", headers=headers).json()
+        assert detail["summary"].startswith("用户关注宁德时代")
+        assert detail["message_count"] == 14
 
 
 def test_conversation_ownership_and_delete(fake_pipeline) -> None:

@@ -127,6 +127,8 @@ def test_run_ledger_and_feedback(fake_pipeline) -> None:
         assert body["run_id"]
         assert body["answer"].startswith("## 结论")
         assert body["tokens"] > 0
+        assert body["sources"][0]["label"] == "S1"
+        assert body["sources"][0]["title"] == "demo"
 
         run_id = body["run_id"]
         listed = client.get("/api/runs", headers=headers).json()
@@ -139,6 +141,7 @@ def test_run_ledger_and_feedback(fake_pipeline) -> None:
         assert detail["status"] == "ok"
         assert detail["retrieval_mode"] == "hybrid"
         assert detail["citations"] == 1
+        assert detail["sources"][0]["label"] == "S1"
 
         feedback = client.post(
             f"/api/runs/{run_id}/feedback",
@@ -215,6 +218,8 @@ def test_sse_streams_writer_tokens(fake_pipeline) -> None:
         assert run["answer"].strip() == streamed.strip()
         assert run["first_token_ms"] == done_payload["first_token_ms"]
         assert run["tokens_per_second"] == done_payload["tokens_per_second"]
+        assert done_payload["sources"][0]["label"] == "S1"
+        assert run["sources"] == done_payload["sources"]
 
         usage = client.get("/api/usage/summary?days=7", headers=headers).json()
         assert usage["p50_first_token_ms"] > 0

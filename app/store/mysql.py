@@ -95,6 +95,7 @@ class AgentRun(Base):
     cached: Mapped[bool] = mapped_column(Boolean, default=False)
     feedback: Mapped[int] = mapped_column(Integer, default=0)  # 1 有用 / -1 无用 / 0 未评价
     feedback_note: Mapped[str] = mapped_column(String(1000), default="")
+    sources: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str] = mapped_column(String(1000), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
@@ -115,6 +116,8 @@ class Conversation(Base):
     industry: Mapped[str] = mapped_column(String(64), default="", index=True)
     message_count: Mapped[int] = mapped_column(Integer, default=0)
     last_question: Mapped[str] = mapped_column(String(500), default="")
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_upto_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 

@@ -4,7 +4,7 @@
 
 输入一个自然语言问题，系统自动完成 **查询规划 → 实体链接 → 图谱多跳 → 文档召回 → 多 Agent 分析/评审 → 带引用报告**。
 
-![tests](https://img.shields.io/badge/tests-36%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-38%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![stack](https://img.shields.io/badge/FastAPI-LangGraph%20%7C%20Neo4j%20%7C%20Milvus%20%7C%20MySQL-orange)
 
@@ -26,6 +26,7 @@
 - **混合检索**：实体链接 + 2 跳子图 + 向量召回 + 图感知重排；图库或向量库故障时自动降级，不阻塞问答。
 - **LangGraph 多 Agent**：Planner / GraphScout / DocScout / Analyst / Critic / Writer，支持并行检索、critic 循环、条件边与 SSE 逐节点输出；Writer 报告通过 custom stream 按 token 增量推送，前端渐进式渲染。
 - **多轮会话**：会话与消息落库；追问先结合最近几轮消息改写为可独立检索的问题，再进入 Agent 图，支持“那它的上游呢？”这类省略式提问。
+- **长会话压缩与引用溯源**：旧消息滚动压缩成摘要（摘要点落库，失败自动回退）；报告中的 `[S1]` 可点击追溯到命中文档的标题、片段与相关度。
 - **流式可观测性**：记录首 token 延迟（TTFT）与报告生成吞吐，运行账本可回放，用量看板展示 P50 / P95 与每日趋势。
 - **内置 Web 控制台**：登录、流式问答、Agent 轨迹、产业链子图、历史回放与用量看板；原生 JS + SVG，无前端构建步骤。
 - **运行账本**：每次问答落库，记录用户、行业、检索模式、耗时、首字延迟、生成吞吐、token、成本与用户反馈，支撑成本核算与质量闭环。
@@ -150,10 +151,10 @@ curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2" \
 
 | 视图 | 能力 |
 |---|---|
-| 智能问答 | 选择混合 / 仅向量 / 仅图谱，SSE 实时展示六个 Agent 节点；Writer 报告逐 token 流式渲染，引用高亮 |
-| 多轮会话 | 会话列表、切换与删除；追问自动携带上下文，历史运行可一键回到所属会话 |
+| 智能问答 | 选择混合 / 仅向量 / 仅图谱，SSE 实时展示六个 Agent 节点；Writer 报告逐 token 流式渲染，`[S1]` 可点击定位来源 |
+| 多轮会话 | 会话列表、切换与删除；追问自动携带上下文，旧消息超出阈值后滚动压缩为摘要 |
 | 产业链子图 | 问答后自动加载命中实体的 2 跳子图，也可手动输入实体与跳数；原生 SVG 力导向布局 |
-| 运行历史 | 回放历史问答，查看耗时、首字延迟、生成吞吐、token、成本、引用数与缓存命中 |
+| 运行历史 | 回放历史问答与引用来源，查看耗时、首字延迟、生成吞吐、token、成本、引用数与缓存命中 |
 | 用量账本 | 按日聚合问答次数、token、成本、首字延迟与满意度，展示 TTFT P50 / P95 |
 
 SSE 事件依次为 `start` → 各 Agent 节点更新 → Writer 的 `token` 增量 → `done`（异常时为 `error`），前端据此先展示执行轨迹，再逐段渲染报告。
@@ -181,7 +182,9 @@ PATCH  /api/conversations/{id}   # 重命名
 DELETE /api/conversations/{id}   # 删除
 ```
 
-追问的上下文处理只在进入 Agent 图之前发生：`history → 查询改写 → 原有多 Agent 拓扑`。这样图结构、检索与评测逻辑保持不变，也避免把会话状态耦合进 LangGraph checkpointer。
+追问的上下文处理只在进入 Agent 图之前发生：`摘要 + 最近消息 → 查询改写 → 原有多 Agent 拓扑`。短会话只带最近几轮；消息超过阈值后，旧消息被滚动压缩进 `conversations.summary`，压缩失败自动回退为最近消息。这样图结构、检索与评测逻辑保持不变，也避免把会话状态耦合进 LangGraph checkpointer。
+
+运行详情中的 `sources` 是 Writer 实际引用的文档列表（标题 / 片段 / 相关度 / 原文链接），前端据此把 `[S1]` 映射到具体来源。
 
 ## 评测
 
@@ -275,7 +278,7 @@ chainlens/
 ├─ migrations/             # Alembic
 ├─ scripts/                # ingest / new_industry / backfill / evaluate / ask / smoke_test
 ├─ web/                    # 内置控制台（HTML / CSS / 原生 JS）
-├─ tests/                  # 36 个单元测试
+├─ tests/                  # 38 个单元测试
 ├─ Dockerfile
 ├─ docker-compose.yml
 └─ pyproject.toml
@@ -284,7 +287,7 @@ chainlens/
 ## 开发
 
 ```bash
-pytest -q                 # 36 passed
+pytest -q                 # 38 passed
 ruff check .
 ruff format --check .
 ```

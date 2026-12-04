@@ -198,12 +198,27 @@ app.include_router(conversations_router)
 
 # 内置 Web 控制台：静态资源与单页入口，无需额外前端构建
 WEB_DIR = Path(__file__).resolve().parents[2] / "web"
+
+
+class RevalidatingStaticFiles(StaticFiles):
+    """静态资源始终走协商缓存，避免发布后浏览器长期沿用旧控制台。
+
+    只设置 no-cache（允许缓存但每次带 ETag 校验），命中时返回 304，
+    既保证更新即时生效，又避免重复传输。
+    """
+
+    async def get_response(self, path: str, scope: Any):  # type: ignore[override]
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 if WEB_DIR.is_dir():
-    app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
+    app.mount("/assets", RevalidatingStaticFiles(directory=WEB_DIR), name="assets")
 
     @app.get("/", include_in_schema=False)
     def console() -> FileResponse:
-        return FileResponse(WEB_DIR / "index.html")
+        return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 def _persist_run(**fields: Any) -> int | None:

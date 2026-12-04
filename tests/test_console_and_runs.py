@@ -105,6 +105,8 @@ def test_console_static_assets() -> None:
         script = client.get("/assets/app.js")
         assert script.status_code == 200
         assert "renderMarkdown" in script.text
+        assert script.headers["cache-control"] == "no-cache"
+        assert root.headers["cache-control"] == "no-cache"
 
 
 def test_run_ledger_and_feedback(fake_pipeline) -> None:

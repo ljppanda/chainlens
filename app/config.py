@@ -75,6 +75,13 @@ class Settings(BaseSettings):
 
     cache_threshold: float = 0.92
 
+    # ---------- 知识库定时同步 ----------
+    # 扫描行业包 documents/ 与 watch 目录（<watch_dir>/<industry>/*.md），
+    # 按内容哈希做增量更新；watch 目录可挂载外部数据落盘目录。
+    knowledge_watch_dir: str = "./data/inbox"
+    knowledge_refresh_interval_seconds: int = 3600
+    knowledge_full_rebuild_hours: int = 24  # 0 表示只做增量，不自动全量重建
+
     # ---------- 认证与权限 ----------
     jwt_secret: str = "dev-only-change-me-0123456789abcdef"
     jwt_algorithm: str = "HS256"

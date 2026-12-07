@@ -43,6 +43,9 @@ class Document(Base):
 
     id: Mapped[int] = mapped_column(_PK, primary_key=True, autoincrement=True)
     external_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # 稳定来源键（行业:来源:相对路径）。external_id 随内容变化，source_key 不随内容变化，
+    # 定时同步据此判断新增 / 更新 / 删除；历史数据为空，首次同步时按 uri 自动认领。
+    source_key: Mapped[str | None] = mapped_column(String(512), unique=True, index=True, nullable=True)
     title: Mapped[str] = mapped_column(String(255), default="")
     source: Mapped[str] = mapped_column(String(255), default="")
     uri: Mapped[str] = mapped_column(String(512), default="")
@@ -186,6 +189,36 @@ class EvalSuiteRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
+class KnowledgeJob(Base):
+    """知识库同步任务账本：增量或全量刷新的一次执行记录。
+
+    调度器与手动触发共用同一张表，控制台据此展示最近同步状态；
+    detail 存 JSON 文本（错误列表、来源目录、跳过原因等），不参与查询条件。
+    """
+
+    __tablename__ = "knowledge_jobs"
+
+    id: Mapped[int] = mapped_column(_PK, primary_key=True, autoincrement=True)
+    industry: Mapped[str] = mapped_column(String(64), index=True)
+    mode: Mapped[str] = mapped_column(String(16), index=True)
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    status: Mapped[str] = mapped_column(String(16), default="running", index=True)
+    documents_added: Mapped[int] = mapped_column(Integer, default=0)
+    documents_updated: Mapped[int] = mapped_column(Integer, default=0)
+    documents_skipped: Mapped[int] = mapped_column(Integer, default=0)
+    documents_removed: Mapped[int] = mapped_column(Integer, default=0)
+    documents_failed: Mapped[int] = mapped_column(Integer, default=0)
+    chunks_added: Mapped[int] = mapped_column(Integer, default=0)
+    entities_added: Mapped[int] = mapped_column(Integer, default=0)
+    relations_added: Mapped[int] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str] = mapped_column(String(500), default="")
+    detail: Mapped[str] = mapped_column(Text, default="{}")
+    created_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 def _database_url() -> str:
     url = get_settings().database_url
     if url.startswith("sqlite:///./"):
@@ -237,15 +270,41 @@ def save_document(
     content_hash: str,
     chunks: list[str],
     industry: str = "",
+    source_key: str = "",
 ) -> None:
-    from sqlalchemy import select
+    """写入文档与分块；带 source_key 时按来源键更新，支持知识同步。
+
+    - source_key 为空：保持旧行为，external_id 已存在则跳过（手动入库幂等）；
+    - source_key 非空：同一来源重复写入会更新元数据并替换分块，供增量同步使用。
+    """
+    from sqlalchemy import delete, select
 
     with session_scope() as session:
-        existing = session.scalar(select(Document).where(Document.external_id == external_id))
-        if existing:
+        existing = None
+        if source_key:
+            existing = session.scalar(select(Document).where(Document.source_key == source_key))
+            if existing is None:
+                existing = session.scalar(select(Document).where(Document.external_id == external_id))
+        else:
+            existing = session.scalar(select(Document).where(Document.external_id == external_id))
+
+        if existing is not None:
+            if not source_key:
+                return
+            existing.external_id = external_id
+            existing.source_key = source_key
+            existing.title = title
+            existing.source = source
+            existing.uri = uri
+            existing.industry = industry
+            existing.content_hash = content_hash
+            session.execute(delete(Chunk).where(Chunk.doc_id == existing.id))
+            session.add_all([Chunk(doc_id=existing.id, ord=index, text=text) for index, text in enumerate(chunks)])
             return
+
         document = Document(
             external_id=external_id,
+            source_key=source_key or None,
             title=title,
             source=source,
             uri=uri,
@@ -255,3 +314,113 @@ def save_document(
         session.add(document)
         session.flush()
         session.add_all([Chunk(doc_id=document.id, ord=index, text=text) for index, text in enumerate(chunks)])
+
+
+def list_documents(industry: str) -> list[dict]:
+    """列出行业下的文档及其分块数，供同步计划比较来源与内容哈希。"""
+    from sqlalchemy import func, select
+
+    with session_scope() as session:
+        rows = session.execute(
+            select(
+                Document.id,
+                Document.external_id,
+                Document.source_key,
+                Document.title,
+                Document.source,
+                Document.uri,
+                Document.content_hash,
+                func.count(Chunk.id),
+            )
+            .outerjoin(Chunk, Chunk.doc_id == Document.id)
+            .where(Document.industry == industry)
+            .group_by(Document.id)
+            .order_by(Document.id)
+        ).all()
+        return [
+            {
+                "id": row[0],
+                "external_id": row[1],
+                "source_key": row[2] or "",
+                "title": row[3],
+                "source": row[4],
+                "uri": row[5],
+                "content_hash": row[6],
+                "chunks": int(row[7] or 0),
+            }
+            for row in rows
+        ]
+
+
+def document_stats(industry: str) -> dict[str, int]:
+    from sqlalchemy import func, select
+
+    with session_scope() as session:
+        documents = session.scalar(select(func.count()).select_from(Document).where(Document.industry == industry)) or 0
+        chunks = (
+            session.scalar(
+                select(func.count())
+                .select_from(Chunk)
+                .join(Document, Document.id == Chunk.doc_id)
+                .where(Document.industry == industry)
+            )
+            or 0
+        )
+    return {"documents": int(documents), "chunks": int(chunks)}
+
+
+def adopt_document_source(
+    source_key: str,
+    industry: str,
+    uri: str,
+    content_hash: str = "",
+) -> dict | None:
+    """为历史文档补 source_key：按 uri 精确匹配，返回认领后的文档信息。
+
+    升级前写入的文档没有 source_key，首次同步时需要认领，避免被当成新文件重复入库。
+    若历史内容哈希与当前文件一致，同时升级为新的内容哈希，后续直接走跳过分支。
+    """
+    from sqlalchemy import select
+
+    with session_scope() as session:
+        document = session.scalar(
+            select(Document).where(
+                Document.industry == industry,
+                Document.source_key.is_(None),
+                Document.uri == uri,
+            )
+        )
+        if document is None:
+            return None
+        document.source_key = source_key
+        if content_hash:
+            document.content_hash = content_hash
+        return {"id": document.id, "external_id": document.external_id, "content_hash": document.content_hash}
+
+
+def delete_document_by_source(source_key: str, industry: str) -> dict | None:
+    """删除文档及其分块，返回被删除文档的向量标识所需信息。"""
+    from sqlalchemy import delete, select
+
+    with session_scope() as session:
+        document = session.scalar(
+            select(Document).where(Document.source_key == source_key, Document.industry == industry)
+        )
+        if document is None:
+            return None
+        payload = {"id": document.id, "external_id": document.external_id}
+        session.execute(delete(Chunk).where(Chunk.doc_id == document.id))
+        session.delete(document)
+        return payload
+
+
+def delete_industry_documents(industry: str) -> int:
+    """全量重建前清空行业文档与分块，返回删除的文档数。"""
+    from sqlalchemy import delete, select
+
+    with session_scope() as session:
+        doc_ids = session.scalars(select(Document.id).where(Document.industry == industry)).all()
+        if doc_ids:
+            session.execute(delete(Chunk).where(Chunk.doc_id.in_(doc_ids)))
+            session.execute(delete(Document).where(Document.id.in_(doc_ids)))
+        return len(doc_ids)

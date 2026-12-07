@@ -18,6 +18,7 @@ const VIEW_META = {
   history: ["运行历史", "每次问答的耗时、Token、成本与反馈"],
   usage: ["用量账本", "按日聚合的调用量与成本，用于容量与预算评估"],
   eval: ["评测趋势", "golden set 指标随版本的变化，以及与行业基线的对比"],
+  knowledge: ["知识库", "文档 / 图谱 / 向量一致性状态，以及增量同步与全量重建任务"],
 };
 
 const PALETTE = ["#5b8cff", "#22c3a6", "#f5a524", "#f06b9a", "#a78bfa", "#38bdf8", "#f97316", "#84cc16"];
@@ -40,6 +41,9 @@ const store = {
   evalPoints: [],
   evalMetric: "correctness",
   evalDetailId: null,
+  knowledge: null,
+  knowledgeJobs: [],
+  knowledgeBusy: false,
   streaming: false,
 };
 
@@ -164,6 +168,11 @@ function applyPermissions() {
   const nav = document.querySelector('.nav-item[data-view="eval"]');
   if (nav) nav.classList.toggle("hidden", !canEval);
   if (!canEval && !$("#view-eval").classList.contains("hidden")) switchView("ask");
+
+  const canIngest = Boolean(store.user?.is_superuser) || permissions.has("ingest:write");
+  const knowledgeNav = document.querySelector('.nav-item[data-view="knowledge"]');
+  if (knowledgeNav) knowledgeNav.classList.toggle("hidden", !canIngest);
+  if (!canIngest && !$("#view-knowledge").classList.contains("hidden")) switchView("ask");
 }
 
 async function login(username, password) {
@@ -213,6 +222,7 @@ function switchView(view) {
   if (view === "history") loadRuns(true);
   if (view === "usage") loadUsage();
   if (view === "eval") loadEval();
+  if (view === "knowledge") loadKnowledge();
 }
 
 /* ---------------- 会话 ---------------- */
@@ -1312,6 +1322,175 @@ function renderEvalDetail(evalId) {
   </table>${point.notes ? `<p class="muted eval-note">备注：${escapeHtml(point.notes)}</p>` : ""}`;
 }
 
+/* ---------------- 知识库 ---------------- */
+
+function formatDuration(ms) {
+  const value = Number(ms || 0);
+  if (!value) return "—";
+  if (value < 1000) return `${value} ms`;
+  const seconds = value / 1000;
+  return seconds < 60 ? `${seconds.toFixed(1)} s` : `${(seconds / 60).toFixed(1)} min`;
+}
+
+function jobStatusChip(status) {
+  const map = {
+    success: ["ok", "成功"],
+    partial: ["accent", "部分成功"],
+    failed: ["danger", "失败"],
+    running: ["accent", "运行中"],
+  };
+  const [cls, label] = map[status] || ["", status || "未知"];
+  return `<span class="chip ${cls}">${escapeHtml(label)}</span>`;
+}
+
+async function loadKnowledge() {
+  try {
+    const [statusResponse, jobsResponse] = await Promise.all([
+      api("/api/knowledge/status"),
+      api("/api/knowledge/jobs?limit=20"),
+    ]);
+    store.knowledge = await statusResponse.json();
+    store.knowledgeJobs = (await jobsResponse.json()).items || [];
+    renderKnowledgeStats();
+    renderKnowledgeJobs();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function renderKnowledgeStats() {
+  const data = store.knowledge;
+  const container = $("#knowledge-stats");
+  if (!data) {
+    container.innerHTML = "";
+    return;
+  }
+  const graph = data.graph || {};
+  const schedule = data.schedule || {};
+  const last = data.last_job;
+  const running = data.running_job;
+  const graphError = graph.error ? `异常：${truncate(graph.error, 40)}` : `${graph.backend || "graph"} · ${formatNumber(graph.edges)} 条关系`;
+  const vectorBackend = data.vector_backend || "vector";
+  const interval = schedule.interval_seconds ? `${Math.round(Number(schedule.interval_seconds) / 60)} 分钟` : "—";
+  const fullEvery = Number(schedule.full_rebuild_hours) > 0 ? `${Number(schedule.full_rebuild_hours)} 小时` : "关闭";
+  const lastLine = running
+    ? "同步进行中…"
+    : last
+      ? `${last.mode === "full" ? "全量" : "增量"} · ${formatTime(last.started_at)}${last.duration_ms ? ` · ${formatDuration(last.duration_ms)}` : ""}`
+      : "尚未执行";
+  container.innerHTML = `
+    <div class="stat"><span>文档 / 分块</span><strong>${formatNumber(data.documents)} / ${formatNumber(data.chunks)}</strong><small>来源文件 ${formatNumber(data.sources)} 个 · ${escapeHtml(data.industry)}</small></div>
+    <div class="stat"><span>图谱规模</span><strong>${formatNumber(graph.nodes)}</strong><small>${escapeHtml(graphError)}</small></div>
+    <div class="stat"><span>向量条目</span><strong>${formatNumber(data.vectors)}</strong><small>${escapeHtml(vectorBackend)} · 与分块一一对应</small></div>
+    <div class="stat"><span>最近同步</span><strong>${running ? "RUNNING" : last ? escapeHtml(String(last.status).toUpperCase()) : "—"}</strong><small>${escapeHtml(lastLine)}</small></div>
+    <div class="stat"><span>调度周期</span><strong>${escapeHtml(interval)}</strong><small>全量重建 ${escapeHtml(fullEvery)} · 扫描 ${escapeHtml(data.watch_dir || "—")}</small></div>
+  `;
+}
+
+function renderKnowledgeResult(result, dryRun) {
+  const container = $("#knowledge-result");
+  container.classList.remove("hidden");
+  if (dryRun) {
+    const planned = result.planned || {};
+    const sources = planned.sources || [];
+    const list = sources.length
+      ? `<p class="muted">待处理：${sources.slice(0, 8).map((item) => `<code>${escapeHtml(item)}</code>`).join("、")}${sources.length > 8 ? " 等" : ""}</p>`
+      : "";
+    container.innerHTML = `
+      <h4>同步计划（未写入）</h4>
+      <div class="knowledge-counts">
+        <span class="chip ok">新增 ${formatNumber(planned.added)}</span>
+        <span class="chip accent">更新 ${formatNumber(planned.updated)}</span>
+        <span class="chip">跳过 ${formatNumber(planned.skipped)}</span>
+        <span class="chip danger">删除 ${formatNumber(planned.removed)}</span>
+        <span class="chip">未认领 ${formatNumber(planned.untracked)}</span>
+      </div>
+      ${list}
+    `;
+    return;
+  }
+  const errors = result.detail?.errors || [];
+  container.innerHTML = `
+    <h4>#${escapeHtml(result.id)} ${result.mode === "full" ? "全量重建" : "增量同步"} · ${jobStatusChip(result.status)}</h4>
+    <div class="knowledge-counts">
+      <span class="chip ok">新增 ${formatNumber(result.documents_added)}</span>
+      <span class="chip accent">更新 ${formatNumber(result.documents_updated)}</span>
+      <span class="chip">跳过 ${formatNumber(result.documents_skipped)}</span>
+      <span class="chip danger">删除 ${formatNumber(result.documents_removed)}</span>
+      <span class="chip">失败 ${formatNumber(result.documents_failed)}</span>
+      <span class="chip">分块 +${formatNumber(result.chunks_added)}</span>
+      <span class="chip">实体 +${formatNumber(result.entities_added)}</span>
+      <span class="chip">关系 +${formatNumber(result.relations_added)}</span>
+      <span class="chip">${escapeHtml(formatDuration(result.duration_ms))}</span>
+    </div>
+    <p class="muted">${escapeHtml(result.message || "")}</p>
+    ${errors.length ? `<p class="muted">失败明细：${errors.slice(0, 5).map((item) => `<code>${escapeHtml(item.source)}</code> ${escapeHtml(truncate(item.error, 80))}`).join("；")}</p>` : ""}
+  `;
+}
+
+function renderKnowledgeJobs() {
+  const container = $("#knowledge-jobs");
+  const jobs = store.knowledgeJobs;
+  if (!jobs.length) {
+    container.innerHTML = '<p class="empty">还没有同步任务。点击「查看计划」确认变更，或直接「立即同步」。</p>';
+    return;
+  }
+  const rows = jobs
+    .map(
+      (job) => `<tr>
+        <td>#${job.id}</td>
+        <td>${formatTime(job.started_at)}</td>
+        <td>${job.mode === "full" ? "全量" : "增量"}</td>
+        <td>${job.trigger === "schedule" ? "定时" : job.trigger === "cli" ? "CLI" : "手动"}</td>
+        <td>${jobStatusChip(job.status)}</td>
+        <td class="num">${formatNumber(job.documents_added)}</td>
+        <td class="num">${formatNumber(job.documents_updated)}</td>
+        <td class="num">${formatNumber(job.documents_skipped)}</td>
+        <td class="num">${formatNumber(job.documents_removed)}</td>
+        <td class="num">${formatNumber(job.documents_failed)}</td>
+        <td class="num">${escapeHtml(formatDuration(job.duration_ms))}</td>
+        <td class="muted">${escapeHtml(truncate(job.message || "", 48))}</td>
+      </tr>`,
+    )
+    .join("");
+  container.innerHTML = `<table>
+    <thead><tr><th>任务</th><th>开始时间</th><th>模式</th><th>触发</th><th>状态</th><th>新增</th><th>更新</th><th>跳过</th><th>删除</th><th>失败</th><th>耗时</th><th>说明</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+async function refreshKnowledge(dryRun) {
+  if (store.knowledgeBusy) return;
+  const mode = $("#knowledge-mode").value;
+  const buttons = [$("#knowledge-refresh"), $("#knowledge-dry-run"), $("#knowledge-reload")];
+  const hint = $("#knowledge-hint");
+  const originalHint = hint.textContent;
+  store.knowledgeBusy = true;
+  buttons.forEach((button) => (button.disabled = true));
+  if (!dryRun) {
+    hint.textContent =
+      mode === "full"
+        ? "全量重建进行中：正在清空当前行业图谱与向量并重新入库，请保持页面打开…"
+        : "增量同步进行中：仅处理新增 / 变更 / 删除的文档，请保持页面打开…";
+  }
+  try {
+    const response = await api("/api/knowledge/refresh", {
+      method: "POST",
+      body: JSON.stringify({ mode, dry_run: Boolean(dryRun) }),
+    });
+    const result = await response.json();
+    renderKnowledgeResult(result, dryRun);
+    toast(dryRun ? "已生成同步计划" : `同步完成：${result.status}`);
+    await loadKnowledge();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    store.knowledgeBusy = false;
+    buttons.forEach((button) => (button.disabled = false));
+    hint.textContent = originalHint;
+  }
+}
+
 /* ---------------- 事件绑定 ---------------- */
 
 function bindEvents() {
@@ -1427,6 +1606,10 @@ function bindEvents() {
     const row = event.target.closest("tr[data-id]");
     if (row) renderEvalDetail(Number(row.dataset.id));
   });
+
+  $("#knowledge-reload").addEventListener("click", () => loadKnowledge());
+  $("#knowledge-dry-run").addEventListener("click", () => refreshKnowledge(true));
+  $("#knowledge-refresh").addEventListener("click", () => refreshKnowledge(false));
 }
 
 async function init() {

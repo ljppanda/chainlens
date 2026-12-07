@@ -1206,6 +1206,46 @@ textarea {
   font-size: 12.5px;
 }
 
+/* ---------- 知识库 ---------- */
+.knowledge-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.knowledge-actions select {
+  width: auto;
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+
+.knowledge-result {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(10, 17, 31, 0.55);
+}
+
+.knowledge-result h4 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.knowledge-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.knowledge-result code {
+  font-size: 11.5px;
+}
+
 .line-chart {
   min-height: 280px;
 }

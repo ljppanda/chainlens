@@ -61,11 +61,14 @@
           <button class="nav-item" data-view="eval">
             <span class="nav-icon">◔</span>评测趋势
           </button>
+          <button class="nav-item" data-view="knowledge">
+            <span class="nav-icon">◫</span>知识库
+          </button>
         </nav>
 
         <div class="sidebar-foot">
           <span class="pill" id="industry-pill">锂电</span>
-          <span class="muted" id="version">v0.10.0</span>
+          <span class="muted" id="version">v0.11.0</span>
         </div>
       </aside>
 
@@ -293,6 +296,41 @@
               <span class="muted" id="eval-detail-meta"></span>
             </div>
             <div id="eval-detail" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <!-- 知识库 -->
+        <section id="view-knowledge" class="view hidden">
+          <div class="stats" id="knowledge-stats"></div>
+          <div class="card">
+            <div class="card-head">
+              <h3>同步与重建</h3>
+              <div class="knowledge-actions">
+                <label class="field inline">
+                  模式
+                  <select id="knowledge-mode">
+                    <option value="incremental">增量同步</option>
+                    <option value="full">全量重建</option>
+                  </select>
+                </label>
+                <button id="knowledge-dry-run" class="btn ghost small" type="button">查看计划</button>
+                <button id="knowledge-refresh" class="btn primary small" type="button">立即同步</button>
+                <button id="knowledge-reload" class="btn ghost small" type="button">刷新状态</button>
+              </div>
+            </div>
+            <p class="muted" id="knowledge-hint">
+              增量同步只处理新增 / 变更 / 删除的文档；全量重建会清空当前行业图谱与向量后重新入库，耗时较长。
+            </p>
+            <div id="knowledge-result" class="knowledge-result hidden"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>同步任务</h3>
+              <span class="muted">最近 20 次 · 调度器与手动触发共用账本</span>
+            </div>
+            <div id="knowledge-jobs" class="table-wrap">
+              <p class="empty">加载中…</p>
+            </div>
           </div>
         </section>
       </main>

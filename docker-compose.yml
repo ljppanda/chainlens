@@ -133,6 +133,9 @@ services:
       ENVIRONMENT: dev
     ports:
       - "8000:8000"
+    volumes:
+      # 外部数据落盘目录：与 scheduler 共用，控制台手动刷新也能看到新文件
+      - ./data/inbox:/app/data/inbox
     depends_on:
       mysql:
         condition: service_healthy
@@ -142,6 +145,41 @@ services:
         condition: service_healthy
       milvus:
         condition: service_healthy
+    restart: unless-stopped
+
+  # ---------- 知识库定时同步 ----------
+  # 复用 app 镜像，按固定周期扫描文档做增量同步，并定期全量重建。
+  # 与 app 共用 Redis 锁与 knowledge_jobs 账本，手动触发与定时任务不会互相踩踏。
+  scheduler:
+    image: chainlens-app:latest
+    container_name: chainlens-scheduler
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: mysql+pymysql://chainlens:chainlens123@mysql:3306/chainlens?charset=utf8mb4
+      NEO4J_URI: bolt://neo4j:7687
+      MILVUS_URI: http://milvus:19530
+      REDIS_URL: redis://redis:6379/0
+      GRAPH_BACKEND: neo4j
+      VECTOR_BACKEND: milvus
+      ENVIRONMENT: dev
+    command:
+      - python
+      - scripts/refresh_knowledge.py
+      - --loop
+      - --interval
+      - "3600"
+      - --full-every
+      - "24"
+      - --startup-delay
+      - "20"
+    volumes:
+      - ./data/inbox:/app/data/inbox:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
 volumes:

@@ -30,6 +30,9 @@ class GraphStore(ABC):
     def search(self, names: list[str], hops: int = 2, limit: int = 80) -> dict[str, Any]: ...
 
     @abstractmethod
+    def clear(self) -> int: ...
+
+    @abstractmethod
     def stats(self) -> dict[str, Any]: ...
 
 
@@ -176,6 +179,14 @@ class NetworkXGraphStore(GraphStore):
             "edges": edges,
             "types": types,
         }
+
+    def clear(self) -> int:
+        """清空当前行业节点；无 industry 标记的旧节点一并清理。"""
+        targets = [name for name in self.graph.nodes if self._in_industry(name)]
+        if targets:
+            self.graph.remove_nodes_from(targets)
+            self._persist()
+        return len(targets)
 
 
 class Neo4jGraphStore(GraphStore):
@@ -324,6 +335,20 @@ class Neo4jGraphStore(GraphStore):
             )
             types = {(row["type"] or "Unknown"): row["c"] for row in type_rows}
         return {"backend": "neo4j", "industry": self.industry, "nodes": nodes, "edges": edges, "types": types}
+
+    def clear(self) -> int:
+        """清空当前行业的所有实体与关系，返回删除的节点数。"""
+        with self.driver.session() as session:
+            count = session.run(
+                "MATCH (n:Entity {industry: $industry}) RETURN count(n) AS c",
+                industry=self.industry,
+            ).single()["c"]
+            if count:
+                session.run(
+                    "MATCH (n:Entity {industry: $industry}) DETACH DELETE n",
+                    industry=self.industry,
+                )
+            return int(count or 0)
 
 
 @lru_cache

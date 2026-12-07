@@ -29,6 +29,12 @@ class VectorStore(ABC):
     ) -> int: ...
 
     @abstractmethod
+    def delete(self, ids: list[str]) -> int: ...
+
+    @abstractmethod
+    def reset(self) -> None: ...
+
+    @abstractmethod
     def search(self, query_embedding: list[float], top_k: int = 6) -> list[dict[str, Any]]: ...
 
     @abstractmethod
@@ -55,8 +61,12 @@ class ChromaVectorStore(VectorStore):
 
         path.mkdir(parents=True, exist_ok=True)
         self.client = chromadb.PersistentClient(path=str(path))
-        self.collection = self.client.get_or_create_collection(
-            name=collection,
+        self.collection_name = collection
+        self.collection = self._ensure_collection()
+
+    def _ensure_collection(self):
+        return self.client.get_or_create_collection(
+            name=self.collection_name,
             metadata={"hnsw:space": "cosine"},
         )
 
@@ -74,6 +84,20 @@ class ChromaVectorStore(VectorStore):
             metadatas=[_clean_metadata(item) for item in metadatas],
         )
         return len(ids)
+
+    def delete(self, ids: list[str]) -> int:
+        if not ids:
+            return 0
+        self.collection.delete(ids=ids)
+        return len(ids)
+
+    def reset(self) -> None:
+        """删除并重建集合，供全量重建使用。"""
+        try:
+            self.client.delete_collection(self.collection_name)
+        except Exception:  # noqa: BLE001 - 集合可能已不存在
+            pass
+        self.collection = self._ensure_collection()
 
     def search(self, query_embedding, top_k=6) -> list[dict[str, Any]]:
         if self.collection.count() == 0:
@@ -113,17 +137,20 @@ class MilvusVectorStore(VectorStore):
         self.dimension = dimension
         self.client = MilvusClient(uri=uri)
         if not self.client.has_collection(collection):
-            self.client.create_collection(
-                collection_name=collection,
-                dimension=dimension,
-                primary_field_name="id",
-                id_type="string",
-                max_length=256,
-                vector_field_name="vector",
-                metric_type="COSINE",
-                auto_id=False,
-                consistency_level="Strong",
-            )
+            self._create_collection()
+
+    def _create_collection(self) -> None:
+        self.client.create_collection(
+            collection_name=self.collection,
+            dimension=self.dimension,
+            primary_field_name="id",
+            id_type="string",
+            max_length=256,
+            vector_field_name="vector",
+            metric_type="COSINE",
+            auto_id=False,
+            consistency_level="Strong",
+        )
 
     @property
     def backend(self) -> str:
@@ -150,6 +177,21 @@ class MilvusVectorStore(VectorStore):
         # demo 规模下用 flush + Strong consistency 保证写后即查
         self.client.flush(collection_name=self.collection)
         return len(rows)
+
+    def delete(self, ids: list[str]) -> int:
+        if not ids:
+            return 0
+        self.client.delete(collection_name=self.collection, ids=ids)
+        self.client.flush(collection_name=self.collection)
+        return len(ids)
+
+    def reset(self) -> None:
+        """删除并重建集合，供全量重建使用。"""
+        try:
+            self.client.drop_collection(collection_name=self.collection)
+        except Exception:  # noqa: BLE001 - 集合可能已不存在
+            pass
+        self._create_collection()
 
     def search(self, query_embedding, top_k=6) -> list[dict[str, Any]]:
         results = self.client.search(
@@ -222,6 +264,16 @@ class MemoryVectorStore(VectorStore):
                 "metadata": metadatas[index],
             }
         return len(ids)
+
+    def delete(self, ids: list[str]) -> int:
+        removed = 0
+        for item_id in ids:
+            if self._items.pop(item_id, None) is not None:
+                removed += 1
+        return removed
+
+    def reset(self) -> None:
+        self._items.clear()
 
     def search(self, query_embedding, top_k=6) -> list[dict[str, Any]]:
         def cosine(vector: list[float]) -> float:

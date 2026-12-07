@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / ".data"
 DATA_DIR.mkdir(exist_ok=True)
@@ -27,3 +29,11 @@ os.environ["ALLOW_REGISTRATION"] = "true"
 os.environ["RATE_LIMIT_ENABLED"] = "false"
 os.environ["ENVIRONMENT"] = "test"
 os.environ["METRICS_ENABLED"] = "true"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _prepare_database() -> None:
+    """建表：不依赖 TestClient 生命周期的测试也需要业务表存在。"""
+    from app.store.mysql import init_db
+
+    init_db()

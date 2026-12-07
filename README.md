@@ -4,7 +4,7 @@
 
 输入一个自然语言问题，系统自动完成 **查询规划 → 实体链接 → 图谱多跳 → 文档召回 → 多 Agent 分析/评审 → 带引用报告**。
 
-![tests](https://img.shields.io/badge/tests-54%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-60%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![stack](https://img.shields.io/badge/FastAPI-LangGraph%20%7C%20Neo4j%20%7C%20Milvus%20%7C%20MySQL-orange)
 
@@ -30,6 +30,7 @@
 - **流式可观测性**：记录首 token 延迟（TTFT）与报告生成吞吐，运行账本可回放，用量看板展示 P50 / P95 与每日趋势。
 - **评测回归门禁**：每个行业维护 golden set 与阈值基线，评测后可一键对比；质量指标跌破下限、延迟超上限或题目集漂移都会失败，CI 校验基线契约。
 - **评测趋势看板**：每次评测的指标、阈值快照与门禁明细落库，控制台查看曲线、基线与失败项，质量变化可追溯。
+- **知识库定时同步**：按内容哈希做增量更新（新增 / 更新 / 跳过 / 删除），可选全量重建；独立 scheduler 容器周期执行，Redis 锁与任务账本保证手动与定时触发互斥，控制台可查看状态与历史。
 - **内置 Web 控制台**：登录、流式问答、Agent 轨迹、产业链子图、历史回放与用量看板；原生 JS + SVG，无前端构建步骤。
 - **运行账本**：每次问答落库，记录用户、行业、检索模式、耗时、首字延迟、生成吞吐、token、成本与用户反馈，支撑成本核算与质量闭环。
 - **行业可插拔**：一个行业 = 一套本体 + 种子实体 + 语料 + 评测集，`INDUSTRY` 一键切换，代码零改动；内置锂电、光伏两个包。
@@ -57,6 +58,11 @@ flowchart LR
         X --> V["domain / range 校验"]
         V --> N[("Neo4j / NetworkX")]
         X --> M[("Milvus / Chroma")]
+
+        F["documents/ + data/inbox"] --> S["增量同步<br/>哈希比对 / 删除清理"]
+        S --> X
+        T["scheduler<br/>周期调度"] --> S
+        S --> J[("knowledge_jobs")]
     end
 ```
 
@@ -85,7 +91,7 @@ cp .env.example .env        # Windows: copy .env.example .env
 # 填入 LLM_API_KEY / EMBEDDING_API_KEY
 
 docker compose up -d --build
-docker compose ps           # mysql/redis/neo4j/milvus/etcd/minio/app 均应为 healthy
+docker compose ps           # mysql/redis/neo4j/milvus/etcd/minio/app/scheduler
 ```
 
 启动后：
@@ -98,6 +104,8 @@ docker compose ps           # mysql/redis/neo4j/milvus/etcd/minio/app 均应为 
 - MinIO Console：<http://localhost:9001>（minioadmin / minioadmin）
 
 首次启动会自动执行 Alembic 迁移并初始化 RBAC，默认管理员为 `admin / admin12345`（`.env` 可改）。
+
+`scheduler` 容器复用 app 镜像，默认每小时做一次增量同步、每 24 小时做一次全量重建；外部数据放到 `data/inbox/<industry>/*.md` 即可被下一轮同步发现。
 
 导入锂电示例数据（会消耗 embedding token）：
 
@@ -159,6 +167,7 @@ curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2" \
 | 运行历史 | 回放历史问答与引用来源，查看耗时、首字延迟、生成吞吐、token、成本、引用数与缓存命中 |
 | 用量账本 | 按日聚合问答次数、token、成本、首字延迟与满意度，展示 TTFT P50 / P95 |
 | 评测趋势 | 质量指标随版本变化、基线阈值虚线与门禁 PASS/FAIL，可下钻查看每次检查明细 |
+| 知识库 | 文档 / 分块 / 图谱 / 向量规模、最近同步任务；支持查看增量计划、手动增量同步与全量重建（需 `ingest:write`） |
 
 SSE 事件依次为 `start` → 各 Agent 节点更新 → Writer 的 `token` 增量 → `done`（异常时为 `error`），前端据此先展示执行轨迹，再逐段渲染报告。
 
@@ -187,6 +196,11 @@ DELETE /api/conversations/{id}   # 删除
 GET  /api/evals                  # 评测记录（按行业 / 模式过滤）
 GET  /api/evals/trend            # 最近 N 次评测，按时间正序
 GET  /api/evals/{id}             # 单次门禁明细
+
+GET  /api/knowledge/status       # 文档 / 图谱 / 向量规模与最近任务
+GET  /api/knowledge/jobs         # 同步任务账本
+GET  /api/knowledge/jobs/{id}    # 单次任务详情
+POST /api/knowledge/refresh      # mode=incremental|full，dry_run 只返回计划
 ```
 
 追问的上下文处理只在进入 Agent 图之前发生：`摘要 + 最近消息 → 查询改写 → 原有多 Agent 拓扑`。短会话只带最近几轮；消息超过阈值后，旧消息被滚动压缩进 `conversations.summary`，压缩失败自动回退为最近消息。这样图结构、检索与评测逻辑保持不变，也避免把会话状态耦合进 LangGraph checkpointer。
@@ -257,6 +271,42 @@ industries/<industry>/
 
 生产环境接爬虫、公告、研报 PDF 时，最终都调用 `ingest_text()`，下游链路完全复用。
 
+## 知识库同步
+
+新文档或外部落盘文件不会自动进入图谱：同步器以 `<industry>:<pack|inbox>:<相对路径>` 作为稳定来源键，用 SHA-256 内容哈希对比已入库文档，产出新增 / 更新 / 跳过 / 删除计划。
+
+![知识库同步](docs/screenshot-knowledge.jpg)
+
+```bash
+# 只查看计划（不调用 LLM、不写库）
+python scripts/refresh_knowledge.py --dry-run
+
+# 增量同步：新增与变更文档重新抽取，删除文档同时清理分块与向量
+python scripts/refresh_knowledge.py
+
+# 全量重建：清空当前行业图谱与向量后重新入库，并重放种子实体
+python scripts/refresh_knowledge.py --mode full
+
+# 常驻调度：每小时增量，每 24 小时全量
+python scripts/refresh_knowledge.py --loop --interval 3600 --full-every 24
+```
+
+- 扫描范围：`industries/<industry>/documents/` 与 `data/inbox/<industry>/`（可用 `KNOWLEDGE_WATCH_DIR` 覆盖）；
+- 历史文档首次同步会按 `uri` 自动认领，内容未变则直接跳过，避免升级后重复调用 LLM；
+- 互斥：Redis `SET NX` 分布式锁 + `knowledge_jobs` 中 running 记录兜底，Redis 不可用时退化为进程内锁；
+- 账本：每次执行写入 `knowledge_jobs`（模式、触发方、计数、耗时、错误明细），控制台与 CLI 共用；
+- 权限：状态查询与手动刷新均需 `ingest:write`，手动触发额外写审计日志。
+
+配置：
+
+```bash
+KNOWLEDGE_WATCH_DIR=./data/inbox
+KNOWLEDGE_REFRESH_INTERVAL_SECONDS=3600
+KNOWLEDGE_FULL_REBUILD_HOURS=24   # 0 表示只做增量
+```
+
+`docker compose` 的 `scheduler` 服务按上述周期常驻执行；调度器不在 Web 进程内启动定时器，避免多 worker 重复触发。
+
 切换行业：
 
 ```bash
@@ -305,9 +355,10 @@ chainlens/
 │  ├─ lithium/             # 锂电（默认）
 │  └─ photovoltaic/        # 光伏
 ├─ migrations/             # Alembic
-├─ scripts/                # ingest / new_industry / backfill / evaluate / eval_gate / ask / smoke_test
+├─ scripts/                # ingest / refresh_knowledge / new_industry / backfill / evaluate / eval_gate / ask
+├─ data/inbox/             # 外部数据落盘目录（<industry>/*.md，默认 gitignore）
 ├─ web/                    # 内置控制台（HTML / CSS / 原生 JS）
-├─ tests/                  # 54 个单元测试
+├─ tests/                  # 60 个单元测试
 ├─ Dockerfile
 ├─ docker-compose.yml
 └─ pyproject.toml
@@ -316,7 +367,7 @@ chainlens/
 ## 开发
 
 ```bash
-pytest -q                 # 54 passed
+pytest -q                 # 60 passed
 ruff check .
 ruff format --check .
 ```

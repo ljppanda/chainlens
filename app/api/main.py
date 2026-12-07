@@ -55,6 +55,7 @@ from ..store.runs import save_run
 from ..store.vector import get_vector_store
 from .conversations import router as conversations_router
 from .evals import router as evals_router
+from .knowledge import router as knowledge_router
 from .runs import router as runs_router
 
 settings = get_settings()
@@ -110,7 +111,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ChainLens API",
     description="Ontology 驱动的产业链多 Agent 情报分析平台（RBAC + 可观测性 + 限流）",
-    version="0.10.0",
+    version="0.11.0",
     lifespan=lifespan,
 )
 
@@ -197,6 +198,7 @@ app.include_router(admin_router)
 app.include_router(runs_router)
 app.include_router(conversations_router)
 app.include_router(evals_router)
+app.include_router(knowledge_router)
 
 # 内置 Web 控制台：静态资源与单页入口，无需额外前端构建
 WEB_DIR = Path(__file__).resolve().parents[2] / "web"

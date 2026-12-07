@@ -120,13 +120,21 @@ def validate_extraction(data: dict, ontology: Ontology) -> tuple[list[dict], lis
     return list(entities.values()), relations, stats
 
 
-def ingest_text(text: str, source: str = "manual", title: str = "", uri: str = "") -> dict:
+def ingest_text(
+    text: str,
+    source: str = "manual",
+    title: str = "",
+    uri: str = "",
+    *,
+    source_key: str = "",
+) -> dict:
     settings = get_settings()
     pack = get_industry_pack()
     ontology = get_ontology()
     llm = get_llm()
 
     doc_id = hashlib.sha1(f"{pack.name}:{source}:{text}".encode()).hexdigest()[:16]
+    content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     raw = extract(text, ontology)
     entities, relations, stats = validate_extraction(raw, ontology)
@@ -159,9 +167,10 @@ def ingest_text(text: str, source: str = "manual", title: str = "", uri: str = "
                 title or source,
                 source,
                 uri,
-                doc_id,
+                content_hash,
                 chunks,
                 industry=pack.name,
+                source_key=source_key,
             )
         except Exception:
             # 业务库不可用时不阻塞知识入库

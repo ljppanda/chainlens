@@ -3,6 +3,8 @@
 __pycache__/
 *.py[cod]
 .data/
+data/inbox/*
+!data/inbox/.gitkeep
 data/eval/results/
 data/eval/reports/
 *.db

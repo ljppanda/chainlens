@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ..auth.deps import require_permissions
 from ..auth.models import User
 from ..auth.service import log_audit
+from ..industry import current_industry
 from ..ingest.lock import SyncBusy
 from ..ingest.sync import knowledge_status, sync_industry
 from ..store.knowledge import get_job, list_jobs
@@ -34,7 +35,7 @@ def jobs(
     offset: int = Query(0, ge=0),
     user: User = Depends(require_permissions("ingest:write")),
 ) -> dict:
-    return list_jobs(limit=limit, offset=offset)
+    return list_jobs(industry=current_industry(), limit=limit, offset=offset)
 
 
 @router.get("/knowledge/jobs/{job_id}")
@@ -43,7 +44,7 @@ def job_detail(
     user: User = Depends(require_permissions("ingest:write")),
 ) -> dict:
     data = get_job(job_id)
-    if data is None:
+    if data is None or data.get("industry") != current_industry():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="同步任务不存在")
     return data
 

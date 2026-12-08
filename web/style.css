@@ -1496,3 +1496,63 @@ td.num {
     width: 100%;
   }
 }
+
+/* ---------- 行业切换与新建 ---------- */
+.industry-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.industry-picker select {
+  width: auto;
+  max-width: 150px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: rgba(34, 195, 166, 0.1);
+  border-color: rgba(34, 195, 166, 0.3);
+  color: #8df0d8;
+}
+
+.industry-picker .btn {
+  padding: 4px 8px;
+  min-width: 28px;
+}
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(4, 8, 18, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.modal-card {
+  width: min(520px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 22px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--panel, #0d1526);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.45);
+}
+
+.modal-card form {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}

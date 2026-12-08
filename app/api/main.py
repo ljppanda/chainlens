@@ -35,7 +35,14 @@ from ..auth.router import admin_router
 from ..auth.router import router as auth_router
 from ..auth.service import bootstrap_rbac, log_audit, user_to_dict
 from ..config import get_settings
-from ..industry import get_industry_pack
+from ..industry import (
+    current_industry,
+    get_industry_pack,
+    industry_catalog,
+    industry_exists,
+    reset_current_industry,
+    set_current_industry,
+)
 from ..ingest.pipeline import bootstrap, ingest_text
 from ..llm import get_llm, usage_scope
 from ..metrics import METRICS
@@ -55,6 +62,7 @@ from ..store.runs import save_run
 from ..store.vector import get_vector_store
 from .conversations import router as conversations_router
 from .evals import router as evals_router
+from .industries import router as industries_router
 from .knowledge import router as knowledge_router
 from .runs import router as runs_router
 
@@ -111,7 +119,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ChainLens API",
     description="Ontology 驱动的产业链多 Agent 情报分析平台（RBAC + 可观测性 + 限流）",
-    version="0.11.0",
+    version="0.12.0",
     lifespan=lifespan,
 )
 
@@ -181,6 +189,30 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class IndustryMiddleware(BaseHTTPMiddleware):
+    """把请求头 `X-Industry` 解析为运行时上下文，切换行业无需重启。
+
+    只对 `/api/*` 生效；行业不存在时直接返回 400，避免落到默认行业造成串读。
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        raw = request.headers.get("X-Industry", "").strip()
+        token = None
+        if raw and request.url.path.startswith("/api/"):
+            if not industry_exists(raw):
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={"detail": f"未知行业：{raw}"},
+                )
+            token = set_current_industry(raw)
+        try:
+            return await call_next(request)
+        finally:
+            if token is not None:
+                reset_current_industry(token)
+
+
+app.add_middleware(IndustryMiddleware)
 app.add_middleware(ObservabilityMiddleware)
 _cors_origins = [item.strip() for item in settings.cors_origins.split(",") if item.strip()]
 app.add_middleware(
@@ -198,6 +230,7 @@ app.include_router(admin_router)
 app.include_router(runs_router)
 app.include_router(conversations_router)
 app.include_router(evals_router)
+app.include_router(industries_router)
 app.include_router(knowledge_router)
 
 # 内置 Web 控制台：静态资源与单页入口，无需额外前端构建
@@ -325,7 +358,7 @@ def readyz() -> JSONResponse:
         status_code=200 if ready else 503,
         content={
             "status": "ready" if ready else "degraded",
-            "industry": settings.namespace,
+            "industry": current_industry(),
             "checks": checks,
         },
     )
@@ -373,11 +406,14 @@ def metrics() -> PlainTextResponse:
 
 @app.get("/api/meta")
 def meta(user: User = Depends(get_current_user)) -> dict:
-    """控制台启动信息：当前行业、模型与后端，避免前端硬编码。"""
+    """控制台启动信息：当前行业、可选行业、模型与后端，避免前端硬编码。"""
     pack = get_industry_pack()
+    user_data = user_to_dict(user)
     return {
         "version": app.version,
         "industry": {"name": pack.name, "label": pack.label},
+        "industries": industry_catalog(),
+        "can_manage_industry": "industry:manage" in user_data["permissions"],
         "model": settings.llm_model,
         "embedding_model": settings.embedding_model,
         "backends": {"graph": settings.graph_backend, "vector": settings.vector_backend},
@@ -439,11 +475,12 @@ def ask_sync(
     cache = get_cache()
     llm = get_llm()
     thread_id = payload.thread_id
+    industry = get_industry_pack().name
     conversation = ensure_conversation(
         payload.conversation_id,
         user_id=user.id,
         username=user.username,
-        industry=get_industry_pack().name,
+        industry=industry,
         question=payload.question,
     )
     if conversation is None:
@@ -455,7 +492,7 @@ def ask_sync(
         "request_id": current_request_id(),
         "user_id": user.id,
         "username": user.username,
-        "industry": get_industry_pack().name,
+        "industry": industry,
         "question": payload.question,
     }
 
@@ -476,7 +513,7 @@ def ask_sync(
             query_vector = None
 
         if query_vector is not None:
-            cached = cache.get(query_vector)
+            cached = cache.get(query_vector, namespace=industry)
             if cached:
                 elapsed = int((time.perf_counter() - started) * 1000)
                 run_id = _persist_run(
@@ -544,7 +581,7 @@ def ask_sync(
         answer = result.get("final_report", "")
         sources = build_citations(answer, result.get("doc_evidence", []))
         if query_vector is not None and answer:
-            cache.set(query_vector, answer)
+            cache.set(query_vector, answer, namespace=industry)
 
         elapsed = int((time.perf_counter() - started) * 1000)
         run_id = _persist_run(
@@ -595,6 +632,7 @@ async def ask(
 ) -> StreamingResponse:
     agent = get_agent()
     llm = get_llm()
+    industry = get_industry_pack().name
     config = {"configurable": {"thread_id": payload.thread_id}}
     user_id, username, ip = user.id, user.username, _client_ip(request)
     request_id = current_request_id()
@@ -602,7 +640,7 @@ async def ask(
         payload.conversation_id,
         user_id=user_id,
         username=username,
-        industry=get_industry_pack().name,
+        industry=industry,
         question=payload.question,
     )
     if conversation is None:
@@ -614,7 +652,7 @@ async def ask(
         "request_id": request_id,
         "user_id": user_id,
         "username": username,
-        "industry": get_industry_pack().name,
+        "industry": industry,
         "question": payload.question,
     }
 
@@ -723,8 +761,17 @@ async def ask(
                 logger.exception("SSE 问答失败", extra={"extra_fields": {"thread_id": payload.thread_id}})
                 yield f"event: error\ndata: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
 
+    async def industry_event_stream():
+        # SSE 在中间件退出后才迭代，必须在生成器内部重新绑定行业上下文
+        token = set_current_industry(industry)
+        try:
+            async for item in event_stream():
+                yield item
+        finally:
+            reset_current_industry(token)
+
     return StreamingResponse(
-        event_stream(),
+        industry_event_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

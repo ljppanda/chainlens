@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from ..auth.deps import can_view_all, require_permissions
 from ..auth.models import User
 from ..auth.service import log_audit
-from ..industry import get_industry_pack
+from ..industry import current_industry
 from ..store.conversations import (
     create_conversation,
     delete_conversation,
@@ -38,6 +38,7 @@ def conversations(
     return list_conversations(
         user.id,
         include_all=bool(all_users and can_view_all(user)),
+        industry=current_industry(),
         limit=limit,
         offset=offset,
     )
@@ -51,7 +52,7 @@ def create(
     data = create_conversation(
         user.id,
         user.username,
-        get_industry_pack().name,
+        current_industry(),
         title=payload.title,
     )
     log_audit(user.id, user.username, "conversation.create", "conversation", str(data["id"]))
@@ -63,7 +64,12 @@ def detail(
     conversation_id: int,
     user: User = Depends(require_permissions("chat:ask")),
 ) -> dict:
-    data = get_conversation(conversation_id, user.id, include_all=can_view_all(user))
+    data = get_conversation(
+        conversation_id,
+        user.id,
+        include_all=can_view_all(user),
+        industry=current_industry(),
+    )
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
     return data
@@ -80,6 +86,7 @@ def rename(
         user.id,
         payload.title,
         include_all=can_view_all(user),
+        industry=current_industry(),
     )
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
@@ -92,7 +99,12 @@ def remove(
     conversation_id: int,
     user: User = Depends(require_permissions("chat:ask")),
 ) -> Response:
-    if not delete_conversation(conversation_id, user.id, include_all=can_view_all(user)):
+    if not delete_conversation(
+        conversation_id,
+        user.id,
+        include_all=can_view_all(user),
+        industry=current_industry(),
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
     log_audit(user.id, user.username, "conversation.delete", "conversation", str(conversation_id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)

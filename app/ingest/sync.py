@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import get_settings, resolve_path
-from ..industry import IndustryPack, get_industry_pack
+from ..industry import IndustryPack, get_industry_pack, use_industry
 from ..store import mysql
 from ..store.graph import get_graph_store
 from ..store.knowledge import finish_job, last_job, running_job, start_job
@@ -210,6 +210,30 @@ def sync_industry(
     sources: list[SourceFile] | None = None,
     watch_dir: str | Path | None = None,
     force: bool = False,
+    industry: str | None = None,
+) -> dict[str, Any]:
+    """在指定行业（默认当前上下文）内执行一次知识同步。"""
+    with use_industry(industry):
+        return _sync_current_industry(
+            mode=mode,
+            trigger=trigger,
+            created_by=created_by,
+            dry_run=dry_run,
+            sources=sources,
+            watch_dir=watch_dir,
+            force=force,
+        )
+
+
+def _sync_current_industry(
+    *,
+    mode: str = "incremental",
+    trigger: str = "manual",
+    created_by: int | None = None,
+    dry_run: bool = False,
+    sources: list[SourceFile] | None = None,
+    watch_dir: str | Path | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """执行一次知识同步，返回任务账本记录；dry_run 只返回计划。"""
     if mode not in MODES:
@@ -359,8 +383,13 @@ def sync_industry(
 
 def knowledge_status(industry: str | None = None) -> dict[str, Any]:
     """控制台概览：文档、图谱、向量与最近一次同步。"""
+    with use_industry(industry):
+        return _knowledge_status()
+
+
+def _knowledge_status() -> dict[str, Any]:
     pack = get_industry_pack()
-    industry = (industry or pack.name).strip().lower()
+    industry = pack.name
     settings = get_settings()
     documents = mysql.document_stats(industry)
     try:

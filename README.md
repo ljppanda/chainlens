@@ -33,7 +33,7 @@
 - **知识库定时同步**：按内容哈希做增量更新（新增 / 更新 / 跳过 / 删除），可选全量重建；独立 scheduler 容器周期执行，Redis 锁与任务账本保证手动与定时触发互斥，控制台可查看状态与历史。
 - **内置 Web 控制台**：登录、流式问答、Agent 轨迹、产业链子图、历史回放与用量看板；原生 JS + SVG，无前端构建步骤。
 - **运行账本**：每次问答落库，记录用户、行业、检索模式、耗时、首字延迟、生成吞吐、token、成本与用户反馈，支撑成本核算与质量闭环。
-- **行业可插拔**：一个行业 = 一套本体 + 种子实体 + 语料 + 评测集，`INDUSTRY` 一键切换，代码零改动；内置锂电、光伏两个包。
+- **行业可插拔**：一个行业 = 一套本体 + 种子实体 + 语料 + 评测集；控制台直接切换或从模板新建行业，运行时通过 `X-Industry` 绑定上下文，无需改配置、无需重启。内置锂电、光伏两个包。
 - **权限与审计**：User / Role / Permission + JWT access/refresh + PBKDF2 + 审计日志，语义对齐 Django auth。
 - **可观测性**：JSON 日志、X-Request-ID 全链路透传、Prometheus 指标、`/healthz` `/readyz` `/metrics`。
 - **双后端**：Neo4j / NetworkX、Milvus / Chroma、MySQL / SQLite、Redis / 进程内缓存，本地零依赖即可跑通。
@@ -168,6 +168,7 @@ curl "http://localhost:8000/api/graph?names=宁德时代,赣锋锂业&hops=2" \
 | 用量账本 | 按日聚合问答次数、token、成本、首字延迟与满意度，展示 TTFT P50 / P95 |
 | 评测趋势 | 质量指标随版本变化、基线阈值虚线与门禁 PASS/FAIL，可下钻查看每次检查明细 |
 | 知识库 | 文档 / 分块 / 图谱 / 向量规模、最近同步任务；支持查看增量计划、手动增量同步与全量重建（需 `ingest:write`） |
+| 行业切换 | 侧边栏下拉即时切换行业，问答、图谱、历史、评测与知识库全部跟随；管理员可从模板新建行业并立即使用（需 `industry:manage`） |
 
 SSE 事件依次为 `start` → 各 Agent 节点更新 → Writer 的 `token` 增量 → `done`（异常时为 `error`），前端据此先展示执行轨迹，再逐段渲染报告。
 
@@ -201,7 +202,12 @@ GET  /api/knowledge/status       # 文档 / 图谱 / 向量规模与最近任务
 GET  /api/knowledge/jobs         # 同步任务账本
 GET  /api/knowledge/jobs/{id}    # 单次任务详情
 POST /api/knowledge/refresh      # mode=incremental|full，dry_run 只返回计划
+
+GET  /api/industries             # 当前行业与可切换行业列表
+POST /api/industries             # 从模板新建行业（需 industry:manage）
 ```
+
+所有 `/api/*` 请求都可带 `X-Industry: <name>` 绑定行业上下文；未携带时使用 `INDUSTRY` 配置的默认行业。无效行业直接返回 400，避免静默落到默认行业造成串读。
 
 追问的上下文处理只在进入 Agent 图之前发生：`摘要 + 最近消息 → 查询改写 → 原有多 Agent 拓扑`。短会话只带最近几轮；消息超过阈值后，旧消息被滚动压缩进 `conversations.summary`，压缩失败自动回退为最近消息。这样图结构、检索与评测逻辑保持不变，也避免把会话状态耦合进 LangGraph checkpointer。
 
@@ -264,6 +270,10 @@ industries/<industry>/
 └─ eval_baseline.json # 评测回归基线
 ```
 
+![行业切换](docs/screenshot-industry.jpg)
+
+控制台侧边栏可即时切换行业；`X-Industry` 请求头会贯穿会话、检索、图谱与向量库，切回旧行业时历史数据仍在。
+
 知识只有两个来源：
 
 1. **种子实体**：人工整理，用于冷启动，保证第一篇文档进来时实体链接可用；
@@ -305,25 +315,22 @@ KNOWLEDGE_REFRESH_INTERVAL_SECONDS=3600
 KNOWLEDGE_FULL_REBUILD_HOURS=24   # 0 表示只做增量
 ```
 
-`docker compose` 的 `scheduler` 服务按上述周期常驻执行；调度器不在 Web 进程内启动定时器，避免多 worker 重复触发。
+`docker compose` 的 `scheduler` 服务按上述周期常驻执行，并带 `--all` 遍历全部已注册行业；调度器不在 Web 进程内启动定时器，避免多 worker 重复触发。
 
-切换行业：
+在控制台切换与新建行业：
 
-```bash
-# .env
-INDUSTRY=photovoltaic
-```
+- 侧边栏行业下拉会为后续所有请求附加 `X-Industry`，会话、运行账本、用量、评测与知识库同步按当前行业过滤；
+- 管理员点击下拉旁的「＋」，填写标识 / 名称 / 简介并选择本体模板即可创建；后端只克隆 `ontology.ttl` 与 `shapes.ttl`，新行业从空语料开始；
+- 行业注册表就是 `industries/` 目录，Docker 部署已将 `./industries` 挂载到 app 与 scheduler，容器重建不会丢数据；
+- scheduler 使用 `--all` 遍历全部行业做增量同步，新行业无需改配置即可自动刷新。
 
-```bash
-docker compose up -d app
-```
-
-新增行业：
+仍可用 CLI 管理：
 
 ```bash
-python scripts/new_industry.py semiconductor --label "半导体"
-# 补 ontology.ttl / entities.json / documents/*.md / golden_set.json
-python scripts/ingest_seed.py --industry semiconductor
+# 以光伏为模板新建半导体行业包
+python scripts/new_industry.py semiconductor --label "半导体" --from photovoltaic
+# 补 entities.json / documents/*.md / golden_set.json 后同步
+python scripts/refresh_knowledge.py --industry semiconductor
 INDUSTRY=semiconductor python scripts/ask.py "光刻胶环节有哪些公司？"
 # 首次评测后建立回归基线
 python scripts/evaluate.py --industry semiconductor --modes hybrid

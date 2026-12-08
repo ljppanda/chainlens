@@ -67,8 +67,12 @@
         </nav>
 
         <div class="sidebar-foot">
-          <span class="pill" id="industry-pill">锂电</span>
-          <span class="muted" id="version">v0.11.0</span>
+          <div class="industry-picker">
+            <label class="sr-only" for="industry-select">行业</label>
+            <select id="industry-select" title="切换行业知识包"></select>
+            <button id="industry-create" class="btn ghost small hidden" type="button" title="新建行业">＋</button>
+          </div>
+          <span class="muted" id="version">v0.12.0</span>
         </div>
       </aside>
 
@@ -334,6 +338,38 @@
           </div>
         </section>
       </main>
+    </div>
+
+    <div id="industry-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="card-head">
+          <h3>新建行业知识包</h3>
+          <span class="muted">从模板克隆本体，创建后即可切换并开始同步数据</span>
+        </div>
+        <form id="industry-form">
+          <label class="field">
+            行业标识
+            <input name="name" placeholder="例如 semiconductor" pattern="[a-z][a-z0-9\-]*" maxlength="32" required />
+          </label>
+          <p class="muted">小写字母开头，可含数字与短横线；创建后立即出现在行业列表中。</p>
+          <label class="field">
+            展示名称
+            <input name="label" maxlength="64" placeholder="例如 半导体" />
+          </label>
+          <label class="field">
+            简介
+            <textarea name="description" rows="2" maxlength="500" placeholder="一句话描述该行业的产业链范围"></textarea>
+          </label>
+          <label class="field">
+            本体模板
+            <select name="template" id="industry-template"></select>
+          </label>
+          <div class="modal-actions">
+            <button type="button" id="industry-cancel" class="btn ghost">取消</button>
+            <button type="submit" class="btn primary">创建并切换</button>
+          </div>
+        </form>
+      </div>
     </div>
 
     <div id="toast" class="toast"></div>

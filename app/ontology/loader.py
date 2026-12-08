@@ -188,7 +188,16 @@ class Ontology:
         }
 
 
-@lru_cache
-def get_ontology() -> Ontology:
-    """加载当前行业包的本体；换行业只需切换 INDUSTRY。"""
-    return Ontology.load(get_industry_pack().ontology_path)
+@lru_cache(maxsize=32)
+def _load_ontology(path: str) -> Ontology:
+    return Ontology.load(Path(path))
+
+
+def get_ontology(industry: str | None = None) -> Ontology:
+    """加载指定行业（默认当前上下文）的本体，按文件路径缓存。"""
+    pack = get_industry_pack(industry)
+    return _load_ontology(str(pack.ontology_path))
+
+
+def clear_ontology_cache() -> None:
+    _load_ontology.cache_clear()

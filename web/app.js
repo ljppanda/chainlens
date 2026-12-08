@@ -28,6 +28,7 @@ const store = {
   refresh: localStorage.getItem("cl_refresh") || "",
   user: null,
   meta: null,
+  industry: localStorage.getItem("cl_industry") || "",
   currentRunId: null,
   historyRunId: null,
   historyConversationId: null,
@@ -127,6 +128,7 @@ async function refreshToken() {
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (store.token) headers.Authorization = `Bearer ${store.token}`;
+  if (store.industry) headers["X-Industry"] = store.industry;
   if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
 
   let response = await fetch(path, { ...options, headers });
@@ -189,13 +191,28 @@ async function login(username, password) {
 }
 
 async function loadSession() {
-  const response = await api("/api/meta");
+  let response;
+  try {
+    response = await api("/api/meta");
+  } catch (error) {
+    // 本地缓存的行业可能已被删除：清掉后回退到服务端默认行业
+    if (!store.industry) throw error;
+    store.industry = "";
+    localStorage.removeItem("cl_industry");
+    response = await api("/api/meta");
+  }
   const meta = await response.json();
   store.meta = meta;
   store.user = meta.user;
+  const names = (meta.industries || []).map((item) => item.name);
+  if (!names.includes(store.industry)) {
+    store.industry = meta.industry.name;
+  }
+  localStorage.setItem("cl_industry", store.industry);
   applyPermissions();
+  renderIndustryOptions();
+  $("#industry-create").classList.toggle("hidden", !meta.can_manage_industry);
   $("#user-chip").textContent = `${meta.user.username}${meta.user.is_superuser ? " · admin" : ""}`;
-  $("#industry-pill").textContent = meta.industry.label || meta.industry.name;
   $("#version").textContent = `v${meta.version}`;
 
   await loadConversations();
@@ -203,6 +220,91 @@ async function loadSession() {
     await openConversation(store.conversations[0].id);
   } else {
     newConversation();
+  }
+}
+
+function renderIndustryOptions() {
+  const items = store.meta?.industries || [];
+  const select = $("#industry-select");
+  select.innerHTML = items
+    .map(
+      (item) =>
+        `<option value="${escapeHtml(item.name)}">${escapeHtml(item.label || item.name)}${
+          item.documents ? ` · ${item.documents} 篇` : ""
+        }</option>`,
+    )
+    .join("");
+  select.value = store.industry;
+
+  const template = $("#industry-template");
+  if (template) {
+    template.innerHTML =
+      items.map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.label || item.name)}</option>`).join("") +
+      '<option value="">空白本体</option>';
+  }
+}
+
+async function switchIndustry(name) {
+  if (!name || name === store.industry) return;
+  if (store.streaming) {
+    toast("当前问答仍在生成，请结束后再切换行业", true);
+    $("#industry-select").value = store.industry;
+    return;
+  }
+  store.industry = name;
+  localStorage.setItem("cl_industry", name);
+  store.runsOffset = 0;
+  store.runsTotal = 0;
+  store.evalPoints = [];
+  store.knowledge = null;
+  store.knowledgeJobs = [];
+  try {
+    await loadSession();
+    switchView("ask");
+    toast(`已切换到 ${store.meta.industry.label || name}`);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function openIndustryModal() {
+  if (!store.meta?.can_manage_industry) return;
+  renderIndustryOptions();
+  const form = $("#industry-form");
+  form.reset();
+  $("#industry-modal").classList.remove("hidden");
+  form.name.focus();
+}
+
+function closeIndustryModal() {
+  $("#industry-modal").classList.add("hidden");
+}
+
+async function createIndustry(form) {
+  const payload = {
+    name: form.name.value.trim().toLowerCase(),
+    label: form.label.value.trim(),
+    description: form.description.value.trim(),
+    template: form.template.value,
+  };
+  const button = $("button[type=submit]", form);
+  button.disabled = true;
+  try {
+    const response = await api("/api/industries", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const created = await response.json();
+    closeIndustryModal();
+    store.industry = created.name;
+    localStorage.setItem("cl_industry", created.name);
+    await loadSession();
+    switchView("ask");
+    toast(`行业「${created.label || created.name}」已创建，可开始导入数据`);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -607,6 +709,7 @@ async function ask(question) {
 
   const headers = { "Content-Type": "application/json" };
   if (store.token) headers.Authorization = `Bearer ${store.token}`;
+  if (store.industry) headers["X-Industry"] = store.industry;
 
   let response;
   try {
@@ -1511,6 +1614,17 @@ function bindEvents() {
   });
 
   $("#logout").addEventListener("click", logout);
+
+  $("#industry-select").addEventListener("change", (event) => switchIndustry(event.target.value));
+  $("#industry-create").addEventListener("click", openIndustryModal);
+  $("#industry-cancel").addEventListener("click", closeIndustryModal);
+  $("#industry-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    createIndustry(event.currentTarget);
+  });
+  $("#industry-modal").addEventListener("click", (event) => {
+    if (event.target.id === "industry-modal") closeIndustryModal();
+  });
 
   ["#answer", "#history-answer"].forEach((selector) => {
     $(selector).addEventListener("click", (event) => {

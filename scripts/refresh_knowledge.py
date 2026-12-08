@@ -52,28 +52,55 @@ def _print_result(result: dict, as_json: bool) -> None:
         print(f"[knowledge] {result['message']}", flush=True)
 
 
-def _run_once(mode: str, args, trigger: str) -> dict | None:
+def _targets(args) -> list[str | None]:
+    """`--all` 时遍历所有已注册行业，否则只处理指定/默认行业。"""
+    if getattr(args, "all", False):
+        from app.industry import available_industries
+
+        return list(available_industries())
+    return [args.industry or None]
+
+
+def _run_once(mode: str, args, trigger: str):
     from app.ingest.lock import SyncBusy
     from app.ingest.sync import sync_industry
 
-    try:
-        result = sync_industry(
-            mode=mode,
-            trigger=trigger,
-            dry_run=args.dry_run,
-            watch_dir=args.watch_dir or None,
-            force=args.force,
-        )
-    except SyncBusy as exc:
-        print(f"[knowledge] 跳过：{exc}", file=sys.stderr, flush=True)
+    results: list[dict] = []
+    for target in _targets(args):
+        try:
+            result = sync_industry(
+                mode=mode,
+                trigger=trigger,
+                dry_run=args.dry_run,
+                watch_dir=args.watch_dir or None,
+                force=args.force,
+                industry=target,
+            )
+        except SyncBusy as exc:
+            print(f"[knowledge] {target or 'default'} 跳过：{exc}", file=sys.stderr, flush=True)
+            continue
+        _print_result(result, args.json)
+        results.append(result)
+
+    if not results:
         return None
-    _print_result(result, args.json)
-    return result
+    return results if getattr(args, "all", False) else results[0]
+
+
+def _succeeded(result) -> bool:
+    if isinstance(result, list):
+        return bool(result) and all(_succeeded(item) for item in result)
+    if result is None:
+        return False
+    if result.get("dry_run"):
+        return True
+    return result.get("status") in {"success", "partial"}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="知识库定时同步")
     parser.add_argument("--industry", default="", help="覆盖 INDUSTRY")
+    parser.add_argument("--all", action="store_true", help="遍历所有已注册行业逐一同步")
     parser.add_argument("--mode", choices=["incremental", "full"], default="incremental")
     parser.add_argument("--watch-dir", default="", help="覆盖外部 watch 根目录（实际扫描 <dir>/<industry>）")
     parser.add_argument("--dry-run", action="store_true", help="只输出计划，不写入")
@@ -84,6 +111,9 @@ def main() -> int:
     parser.add_argument("--full-every", type=float, default=-1, help="每隔多少小时做一次全量重建，0 关闭")
     parser.add_argument("--startup-delay", type=int, default=0, help="常驻模式首次执行前的等待秒数")
     args = parser.parse_args()
+
+    if args.industry and args.all:
+        parser.error("--industry 与 --all 不能同时使用")
 
     if args.industry:
         os.environ["INDUSTRY"] = args.industry
@@ -104,13 +134,13 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001 - CLI 需要把失败暴露为退出码
             print(f"[knowledge] 同步失败：{exc}", file=sys.stderr, flush=True)
             return 1
-        return 0 if result is not None and result.get("status") in {"success", "partial"} else 1
+        return 0 if _succeeded(result) else 1
 
     interval = max(30, args.interval or settings.knowledge_refresh_interval_seconds)
     full_every = args.full_every if args.full_every >= 0 else float(settings.knowledge_full_rebuild_hours)
     next_full = time.monotonic() + full_every * 3600 if full_every else 0
     print(
-        f"[knowledge] 调度启动：industry={settings.industry} interval={interval}s "
+        f"[knowledge] 调度启动：industry={'ALL' if args.all else settings.industry} interval={interval}s "
         f"full_every={full_every or 'off'}h watch={args.watch_dir or settings.knowledge_watch_dir}",
         flush=True,
     )

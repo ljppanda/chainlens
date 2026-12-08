@@ -95,6 +95,7 @@ def list_runs(
     limit: int = 20,
     offset: int = 0,
     status: str | None = None,
+    industry: str | None = None,
 ) -> dict[str, Any]:
     with session_scope() as session:
         conditions = []
@@ -102,6 +103,8 @@ def list_runs(
             conditions.append(AgentRun.user_id == user_id)
         if status:
             conditions.append(AgentRun.status == status)
+        if industry:
+            conditions.append(AgentRun.industry == industry)
 
         total = session.scalar(select(func.count()).select_from(AgentRun).where(*conditions)) or 0
         rows = session.scalars(
@@ -115,12 +118,20 @@ def list_runs(
         }
 
 
-def get_run(run_id: int, user_id: int, *, include_all: bool = False) -> dict[str, Any] | None:
+def get_run(
+    run_id: int,
+    user_id: int,
+    *,
+    include_all: bool = False,
+    industry: str | None = None,
+) -> dict[str, Any] | None:
     with session_scope() as session:
         run = session.get(AgentRun, run_id)
         if run is None:
             return None
         if not include_all and run.user_id != user_id:
+            return None
+        if industry and run.industry != industry:
             return None
         return run_to_dict(run)
 
@@ -132,6 +143,7 @@ def set_feedback(
     rating: int,
     note: str = "",
     include_all: bool = False,
+    industry: str | None = None,
 ) -> dict[str, Any] | None:
     with session_scope() as session:
         run = session.get(AgentRun, run_id)
@@ -139,17 +151,27 @@ def set_feedback(
             return None
         if not include_all and run.user_id != user_id:
             return None
+        if industry and run.industry != industry:
+            return None
         run.feedback = rating
         run.feedback_note = note[:1000]
         session.flush()
         return run_to_dict(run)
 
 
-def usage_summary(user_id: int, *, include_all: bool = False, days: int = 30) -> dict[str, Any]:
+def usage_summary(
+    user_id: int,
+    *,
+    include_all: bool = False,
+    days: int = 30,
+    industry: str | None = None,
+) -> dict[str, Any]:
     since = utcnow() - timedelta(days=days)
     conditions = [AgentRun.created_at >= since]
     if not include_all:
         conditions.append(AgentRun.user_id == user_id)
+    if industry:
+        conditions.append(AgentRun.industry == industry)
 
     with session_scope() as session:
         row = session.execute(

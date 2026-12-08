@@ -351,14 +351,27 @@ class Neo4jGraphStore(GraphStore):
             return int(count or 0)
 
 
-@lru_cache
-def get_graph_store() -> GraphStore:
+@lru_cache(maxsize=32)
+def _build_graph_store(backend: str, namespace: str) -> GraphStore:
     settings = get_settings()
-    if settings.graph_backend.lower() == "neo4j":
+    if backend == "neo4j":
         return Neo4jGraphStore(
             settings.neo4j_uri,
             settings.neo4j_user,
             settings.neo4j_password,
-            settings.namespace,
+            namespace,
         )
-    return NetworkXGraphStore(BASE_DIR / ".data" / f"graph_{settings.namespace}.pkl", settings.namespace)
+    return NetworkXGraphStore(BASE_DIR / ".data" / f"graph_{namespace}.pkl", namespace)
+
+
+def get_graph_store(industry: str | None = None) -> GraphStore:
+    """按行业（命名空间）取图存储，切换行业无需重启。"""
+    from ..industry import get_industry_pack
+
+    settings = get_settings()
+    namespace = settings.namespace_for(get_industry_pack(industry).name)
+    return _build_graph_store(settings.graph_backend.lower(), namespace)
+
+
+def clear_graph_cache() -> None:
+    _build_graph_store.cache_clear()

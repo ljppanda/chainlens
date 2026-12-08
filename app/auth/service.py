@@ -22,6 +22,7 @@ PERMISSIONS: dict[str, str] = {
     "chat:ask": "发起产业链问答",
     "graph:read": "查看图谱与实体",
     "ingest:write": "导入文档与知识入库",
+    "industry:manage": "新建与管理行业知识包",
     "eval:view": "查看评测趋势与基线",
     "admin:user": "用户与角色管理",
     "admin:audit": "查看审计日志",

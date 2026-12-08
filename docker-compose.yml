@@ -136,6 +136,8 @@ services:
     volumes:
       # 外部数据落盘目录：与 scheduler 共用，控制台手动刷新也能看到新文件
       - ./data/inbox:/app/data/inbox
+      # 行业知识包：页面新建/编辑的行业必须持久化，否则容器重建即丢失
+      - ./industries:/app/industries
     depends_on:
       mysql:
         condition: service_healthy
@@ -167,6 +169,7 @@ services:
       - python
       - scripts/refresh_knowledge.py
       - --loop
+      - --all
       - --interval
       - "3600"
       - --full-every
@@ -175,6 +178,7 @@ services:
       - "20"
     volumes:
       - ./data/inbox:/app/data/inbox:ro
+      - ./industries:/app/industries:ro
     depends_on:
       app:
         condition: service_healthy

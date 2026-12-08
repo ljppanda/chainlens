@@ -227,22 +227,36 @@ class MilvusVectorStore(VectorStore):
             return 0
 
 
-@lru_cache
-def get_vector_store() -> VectorStore:
+@lru_cache(maxsize=32)
+def _build_vector_store(backend: str, namespace: str) -> VectorStore:
     settings = get_settings()
+    collection = settings.vector_collection_for(namespace)
     try:
-        if settings.vector_backend.lower() == "milvus":
+        if backend == "milvus":
             return MilvusVectorStore(
                 settings.milvus_uri,
-                settings.vector_collection,
+                collection,
                 settings.embedding_dim,
             )
         from ..config import resolve_path
 
-        return ChromaVectorStore(resolve_path(settings.chroma_dir), settings.vector_collection)
+        return ChromaVectorStore(resolve_path(settings.chroma_dir), collection)
     except Exception as exc:  # 依赖缺失或服务不可用时降级，保证本地 demo 可启动
         logger.warning("向量库初始化失败（%s），已降级为内存向量库。", exc)
         return MemoryVectorStore()
+
+
+def get_vector_store(industry: str | None = None) -> VectorStore:
+    """按行业（命名空间）取向量库，切换行业无需重启。"""
+    from ..industry import get_industry_pack
+
+    settings = get_settings()
+    namespace = settings.namespace_for(get_industry_pack(industry).name)
+    return _build_vector_store(settings.vector_backend.lower(), namespace)
+
+
+def clear_vector_cache() -> None:
+    _build_vector_store.cache_clear()
 
 
 class MemoryVectorStore(VectorStore):

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "chainlens"
-version = "0.11.0"
+version = "0.12.0"
 description = "Ontology-driven multi-agent intelligence platform for industry-chain analysis"
 readme = "README.md"
 requires-python = ">=3.10"

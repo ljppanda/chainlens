@@ -29,7 +29,7 @@ def _cosine(left: list[float], right: list[float]) -> float:
 class SemanticCache:
     def __init__(self, redis_url: str = "", threshold: float = 0.92) -> None:
         self.threshold = threshold
-        self._memory: list[tuple[list[float], str]] = []
+        self._memory: list[tuple[str, list[float], str]] = []
         self._redis = None
         if redis_url:
             try:
@@ -41,36 +41,41 @@ class SemanticCache:
             except Exception:
                 self._redis = None
 
-    def _load(self) -> list[tuple[list[float], str]]:
+    def _load(self) -> list[tuple[str, list[float], str]]:
         if not self._redis:
             return self._memory
         try:
             raw_items = self._redis.lrange(_KEY, 0, -1)
-            return [(item["vector"], item["answer"]) for item in (json.loads(raw) for raw in raw_items)]
+            return [
+                (item.get("namespace", ""), item["vector"], item["answer"])
+                for item in (json.loads(raw) for raw in raw_items)
+            ]
         except Exception:
             return []
 
-    def get(self, vector: list[float]) -> str | None:
+    def get(self, vector: list[float], namespace: str = "") -> str | None:
         best_answer: str | None = None
         best_score = 0.0
-        for cached_vector, answer in self._load():
+        for item_namespace, cached_vector, answer in self._load():
+            if item_namespace != namespace:
+                continue
             score = _cosine(vector, cached_vector)
             if score > best_score:
                 best_score, best_answer = score, answer
         return best_answer if best_score >= self.threshold else None
 
-    def set(self, vector: list[float], answer: str) -> None:
+    def set(self, vector: list[float], answer: str, namespace: str = "") -> None:
         if self._redis:
             try:
                 self._redis.rpush(
                     _KEY,
-                    json.dumps({"vector": vector, "answer": answer}, ensure_ascii=False),
+                    json.dumps({"vector": vector, "answer": answer, "namespace": namespace}, ensure_ascii=False),
                 )
                 self._redis.ltrim(_KEY, -_MAX_ITEMS, -1)
                 return
             except Exception:
                 pass
-        self._memory.append((vector, answer))
+        self._memory.append((namespace, vector, answer))
         self._memory = self._memory[-_MAX_ITEMS:]
 
     @property

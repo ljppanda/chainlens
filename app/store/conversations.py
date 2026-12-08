@@ -102,6 +102,8 @@ def ensure_conversation(
         conversation = session.get(Conversation, conversation_id)
         if conversation is None or conversation.user_id != user_id:
             return None
+        if conversation.industry and conversation.industry != industry:
+            return None
         return conversation_to_dict(conversation)
 
 
@@ -178,12 +180,15 @@ def list_conversations(
     user_id: int,
     *,
     include_all: bool = False,
+    industry: str | None = None,
     limit: int = 30,
     offset: int = 0,
 ) -> dict[str, Any]:
     conditions = []
     if not include_all:
         conditions.append(Conversation.user_id == user_id)
+    if industry:
+        conditions.append(Conversation.industry == industry)
 
     with session_scope() as session:
         total = session.scalar(select(func.count()).select_from(Conversation).where(*conditions)) or 0
@@ -207,6 +212,7 @@ def get_conversation(
     user_id: int,
     *,
     include_all: bool = False,
+    industry: str | None = None,
     message_limit: int = _MESSAGE_LIMIT,
 ) -> dict[str, Any] | None:
     with session_scope() as session:
@@ -214,6 +220,8 @@ def get_conversation(
         if conversation is None:
             return None
         if not include_all and conversation.user_id != user_id:
+            return None
+        if industry and conversation.industry != industry:
             return None
         messages = session.scalars(
             select(ConversationMessage)
@@ -230,12 +238,15 @@ def rename_conversation(
     title: str,
     *,
     include_all: bool = False,
+    industry: str | None = None,
 ) -> dict[str, Any] | None:
     with session_scope() as session:
         conversation = session.get(Conversation, conversation_id)
         if conversation is None:
             return None
         if not include_all and conversation.user_id != user_id:
+            return None
+        if industry and conversation.industry != industry:
             return None
         conversation.title = title.strip()[:_TITLE_LIMIT]
         conversation.updated_at = utcnow()
@@ -248,12 +259,15 @@ def delete_conversation(
     user_id: int,
     *,
     include_all: bool = False,
+    industry: str | None = None,
 ) -> bool:
     with session_scope() as session:
         conversation = session.get(Conversation, conversation_id)
         if conversation is None:
             return False
         if not include_all and conversation.user_id != user_id:
+            return False
+        if industry and conversation.industry != industry:
             return False
         # SQLite 默认不启用外键级联，显式删除消息，MySQL 同样适用
         session.query(ConversationMessage).filter(ConversationMessage.conversation_id == conversation_id).delete(

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from ..auth.deps import can_view_all, require_permissions
 from ..auth.models import User
 from ..auth.service import log_audit
+from ..industry import current_industry
 from ..store.runs import get_run, list_runs, set_feedback, usage_summary
 
 router = APIRouter(prefix="/api", tags=["runs"])
@@ -33,6 +34,7 @@ def runs(
         limit=limit,
         offset=offset,
         status=run_status,
+        industry=current_industry(),
     )
 
 
@@ -41,7 +43,12 @@ def run_detail(
     run_id: int,
     user: User = Depends(require_permissions("chat:ask")),
 ) -> dict:
-    data = get_run(run_id, user.id, include_all=can_view_all(user))
+    data = get_run(
+        run_id,
+        user.id,
+        include_all=can_view_all(user),
+        industry=current_industry(),
+    )
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="运行记录不存在")
     return data
@@ -59,6 +66,7 @@ def submit_feedback(
         rating=payload.rating,
         note=payload.note,
         include_all=can_view_all(user),
+        industry=current_industry(),
     )
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="运行记录不存在")
@@ -73,4 +81,9 @@ def usage(
     user: User = Depends(require_permissions("chat:ask")),
 ) -> dict:
     include_all = bool(all_users and can_view_all(user))
-    return usage_summary(user.id, include_all=include_all, days=days)
+    return usage_summary(
+        user.id,
+        include_all=include_all,
+        days=days,
+        industry=current_industry(),
+    )

@@ -57,10 +57,10 @@ class FakeLLM:
 class NullCache:
     """禁用答案缓存，确保追问确实走完整链路。"""
 
-    def get(self, vector: list[float]) -> None:
+    def get(self, vector: list[float], namespace: str = "") -> None:
         return None
 
-    def set(self, vector: list[float], answer: str) -> None:
+    def set(self, vector: list[float], answer: str, namespace: str = "") -> None:
         return None
 
 
